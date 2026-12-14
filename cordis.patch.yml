@@ -1,0 +1,13 @@
+# dsh-tool-defer 的 bundle patch：关掉原生执行器，换上本插件的执行器。
+#
+# 一个作用域只允许一个执行器（`tools.setExecutor` 会报 "Only one tool executor may
+# be registered in each scope"），所以这里必须成对出现：先禁用，再插入。
+#
+# 行按 id 定址，`disabled: true` 覆盖基础 bundle 里的同一行；插入的 dsh-tool-defer
+# 自己会在 `apply` 里注册两个桥接工具并接管 `describe`/`execute`。
+- id: tool-executor-native
+  disabled: true
+
+- insert:
+    - id: tool-defer
+      name: 'dsh-tool-defer'

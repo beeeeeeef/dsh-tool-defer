@@ -1,7 +1,7 @@
 {
     "name": "dsh-tool-defer",
     "version": "0.1.0",
-    "description": "Progressive tool disclosure for DeepSeek Harness: hide tool schemas until asked.",
+    "description": "Progressive tool disclosure for DeepSeek Harness: send resident tool schemas only, list the rest, fetch on demand.",
     "type": "module",
     "main": "src/index.js",
     "exports": {
@@ -9,12 +9,14 @@
             "default": "./src/index.js"
         },
         "./cordis.patch.yml": "./cordis.patch.yml",
-        "./package.json": "./package.json"
+        "./package.json": "./package.json",
+        "./src/*": "./src/*"
     },
     "files": [
         "src/",
         "cordis.patch.yml",
-        "README.md"
+        "README.md",
+        "LICENSE"
     ],
     "license": "MIT",
     "dsh": {
@@ -23,6 +25,7 @@
         }
     },
     "peerDependencies": {
+        "@deepseek-ai/dsh-llm": ">=0.2.2-rc.1 <0.3.0",
         "@deepseek-ai/dsh-tools": ">=0.2.2-rc.1 <0.3.0"
     },
     "scripts": {
@@ -30,5 +33,15 @@
     },
     "devDependencies": {
         "vitest": "^3.2.4"
-    }
+    },
+    "keywords": [
+        "dsh",
+        "dsh-plugin",
+        "dsh-bundle",
+        "deepseek-harness",
+        "tools",
+        "context-window",
+        "progressive-disclosure"
+    ],
+    "author": "dsh-tool-defer contributors"
 }

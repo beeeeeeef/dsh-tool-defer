@@ -37,7 +37,7 @@ DeepSeek Harness（下称 DSH）每轮把**所有可见工具的完整定义**�
 | 工具 | 参数 | 作用 |
 |---|---|---|
 | `tool_describe` | `names: string[]`（1–10 个） | 返回这些工具的完整 schema（与 DSH 发给模型的格式一致） |
-| `tool_call` | `name: string`, `arguments: object` | 真正调用该工具，走 DSH 原生工具流水线（审批、guard、post-execute 自动命中；会话记录见 §4.6） |
+| `tool_call` | `name: string`, `arguments: object \| JSON string` | 真正调用该工具，走 DSH 原生工具流水线（审批、guard、post-execute 自动命中；会话记录见 §4.6）。`arguments` 声明成作者侧 `json` 节点（不做类型校验），字符串在这里解析成对象再交给 pipeline——pipeline 的 `arguments` 只收对象，交字符串会让内层校验报 `invalid arguments`（见 §4.6.1） |
 
 典型回合：
 
@@ -72,30 +72,87 @@ ToolCall    → 同上
 - `knownNames`：当前**全部**可见工具名。它们是合法能力，系统提示引用它们时不该被判未知。
 - 每轮现算，不缓存——MCP 重连、`ops_*` 动态发布都会改变 `tools`。
 
-### 4.2 execute
+### 4.2 execute 与拒绝策略
 
-直接 `executeToolBatch(input, pipeline, maxParallel)`，与 native 执行器完全一致。差别只在 pipeline 的 `reject` 策略：
+`execute()` 直接 `executeToolBatch(input, pipeline, maxParallel)`，与 native 执行器完全一致。所有差异集中在传给 pipeline 的 `ToolExecutionSource`：
 
-- **根调用**（无 `parent`）命中非常驻工具名 → **拒绝**（默认严格模式），错误文案给出工具名并提示先 `tool_describe`。拒绝发生在预执行之前，不产生副作用。
-- **嵌套调用**（有 `parent`）→ 放行任何已注册工具。
-- 常驻工具的根调用 → 放行。
+```ts
+// packages/core/tools/src/pipeline.ts:15-24
+export interface ToolExecutionSource {
+  get?(name, scope?, toolSet?): ToolDefinition | undefined
+  /** Reject an otherwise visible invocation before policy; omitted permits it. */
+  reject?(name: string, nested: boolean): Error | undefined
+}
+```
 
-严格模式的理由：模型手里没有该工具的 schema，放行只会让它猜参数、吃一次工具自身的校验错误，再补一轮；直接拦下并指路，一轮就够。
+**`reject` 只有两个入参：工具名、是否嵌套调用。没有 agent，也没有 toolSet。** 这个签名决定了整段设计（见 §4.2.1）。
 
-放行式的宽松模式保留为配置项（`orphanPolicy: strict | lenient`），默认 `strict`。
+我们的实现是一条四行的判定链：
 
-### 4.2.1 错误文案分级（"有没有 describe 过"的唯一用途）
+```js
+reject(name, nested) {
+  if (orphanPolicy === 'lenient') return undefined          // ① 宽松模式：整层关掉
+  if (nested) return undefined                              // ② 桥接内部的转接
+  if (BRIDGES.has(name)) return undefined                   // ③ 桥接工具自己
+  if (matchesResident(name, patterns)) return undefined      // ④ 常驻工具
+  return new ToolNotFoundError(name, ADVICE)                // ⑤ 其余：拒绝
+}
+```
 
-执行器按 agent 维护一个内存集合：本会话里 `tool_describe` 成功返回过的工具名。它**只影响错误文案**，不参与任何放行/拒绝判断（放行与否只由 §4.2 的 `orphanPolicy` 决定）。
+每一行挡的东西：
 
-| 情况 | 模型看到的错误 |
-|---|---|
-| 没见过该工具的 schema | 拒绝：`mcp__github__issue_write` 的参数定义还没取过；先调 `tool_describe(["mcp__github__issue_write"])`，参数为 owner、repo、title、body |
-| 已 describe 过，但参数填错 | 原样透传工具的校验细节（`invalid arguments: …`），**不再提示 describe**，避免模型白白多跑一轮 |
+| 行 | 挡什么 | 去掉会怎样 |
+|---|---|---|
+| ① | 配置为宽松时不做任何拦截 | 配置项失效 |
+| ② | `tool_call` 转接时的 `parent: exec.token` | 桥接完全不能用（连它自己都被拒） |
+| ③ | `tool_describe` / `tool_call` 自身 | **第一个被拒的是桥接工具自己**，插件直接失效 |
+| ④ | 常驻名单命中的工具 | 正常直接调用被拦 |
+| ⑤ | 被折叠工具的直接调用 | 折叠只剩提示词层，模型猜参数也能跑 |
 
-集合的生命周期：会话重开即清空。不做持久化——模型自己能从对话历史里看到 schema，我们不需要记住它。
+③ 是实测发现的坑：桥接工具名不在常驻名单里，不显式放行就会被自己的策略拒掉。测试必须覆盖。
 
-集合实现要点：`tool_describe` 工具在成功返回后写入；键为 `agent` + 工具名；用 `WeakMap<Agent, Set<string>>`，agent 销毁自动回收。
+**错误类型用 `ToolNotFoundError`**（`contracts.ts:291`），它的第二个参数就是为这个场景准备的：
+
+```ts
+/** @param reachableFrom - how the model reaches this tool instead, when the
+ *  name IS visible and only the presentation denies calling it directly. */
+constructor(toolName: string, reachableFrom?: string)
+// message: `unknown tool "${toolName}": ${reachableFrom}`，code 'UNKNOWN_TOOL'
+```
+
+模型看到的最终文本（`toolErrorResult` 会加 `Error: ` 前缀）：
+
+```
+Error: unknown tool "mcp__github__issue_write": 它的参数定义没有发给模型。先调
+tool_describe(["mcp__github__issue_write"]) 取参数，再用 tool_call("mcp__github__issue_write", {...})
+调用；已经取过就直接 tool_call。
+```
+
+**拒绝发生的位置**（`pipeline.ts:124-127`，`createExecution()` 开头，即 `prepare()` 的第一步）：
+
+```
+createExecution        ← reject 在这里；命中即返回 final-result
+   ↓
+tools/pre-execute      ← 审批门、guard
+   ↓
+tool body              ← 真正执行
+```
+
+所以拒绝是**免费**的：不弹审批、不进 guard、不执行、无副作用，只回一条 `isError` 的工具结果（`toolErrorResult(rejection)`，`pipeline.ts:170-175`）。
+
+两个实现约束：
+
+1. **`reject` 会被调用不止一次**。`executionMode()`（调度分类）和 `prepare()` 各调一次，所以它必须是**纯函数**——不能有副作用、不能依赖调用次数。
+2. **未注册的名字永远不会进来**。`createExecution` 先算 `visible = get(...)`，只有 `visible !== undefined` 才调 `reject`；名字不存在时 DSH 自己在 dispatch 阶段报 `ToolNotFoundError`。
+
+### 4.2.1 为什么不需要"记录 describe 过哪些工具"
+
+早期设计想在执行器里维护 `WeakMap<Agent, Set<string>>`，据此把错误文案分成"先 describe"和"参数填错"两种。这个状态后来删掉了，原因有两个：
+
+1. **`reject` 拿不到 agent**。签名是 `(name, nested)`，没有 agent，也没有 toolSet。要拿到它只能在 `get()`（有 scope 参数）里记下"上一次是谁"，再指望 `reject()` 紧跟其后读取——两处同步相邻调用确实成立，但这是靠调用顺序维持的隐式契约，任何人以后在中间插一行就会坏。
+2. **文案自己就能覆盖两种情况**。最后一句"已经取过就直接 `tool_call`"同时适用于"没取过"和"取过但直接调了"，多花半句话，换掉一个全局状态。
+
+于是：**执行器不保存任何跨调用的会话状态**。describe 过什么，只存在于模型自己的对话历史里。
 
 ### 4.3 桥接工具的嵌套调用
 
@@ -134,7 +191,9 @@ manifest 渲染规则：
 
 - 首行固定标记 `[tool-defer v1] N resident · M deferred`——掉了模型自己会发现说不出来，方便排查。
 - 被折叠的每个工具一行：`- <name> — <一句用途>`。
-- 一句用途取工具 description 的第一句，截断到 12–20 个显示宽度；MCP 前缀（`mcp__github__`）在显示名里压缩成 `github_`。
+- 一句用途取工具 description 的第一句（按 `。 . ! ? \n` 切分后取第一段并 trim），**不截断**。实测代价：124 个折叠工具共 11,190 字符（原 schema 128,356，占 8.7%）；最长一行 245 字符（`subagent`）。
+- **用真名，不压缩**（不把 `mcp__github__issue_write` 显示成 `github_issue_write`）。理由：省不到 25% 的字符，却要多一张「显示名 → 真名」映射表并处理撞名；`tool_describe` 因此只需认真名。
+- 没有 description 的工具只输出 `- <name>`，不留破折号。
 - section 的 `order` 取自系统提示的闭集序号表，没有专用槽位，固定用一个值，放在工具类引导之后、PTC SDK 段之前；不新增序号。
 
 ### 4.5 常驻名单
@@ -165,20 +224,47 @@ manifest 渲染规则：
 - 匹配语义：精确名或 `*` 通配，大小写敏感；未匹配到任何工具的名字只警告一次，不报错（换机器/换插件时名单会有冗余项）。
 - 名单是安装侧的，不在代码里写死；插件自带一个默认名单（上表），profile 可覆盖。
 
-### 4.6 嵌套调用的记录与外观（已定：A）
+### 4.6 嵌套调用的记录与外观（已定：写 PTC dispatch 事件）
 
-桥接内部的嵌套执行**不会自动写会话**：`tool/call` 与 `tool/result` 只由 `executeToolBatch` 为批内的根调用写入（`BatchSettlement`，`packages/core/tools/src/batch.ts:243-266`）。我们批内的根调用只有 `tool_call` 自己。
+**为什么不能自己写原生 `tool/call` / `tool/result`**：恢复校验器要求每条 `tool/call` 的 callId 必须**先被同一 step 的 `assistant/message` advertise 过**（`dsh-session-format-v3-to-v4` 的 `tools.get(id) === undefined → throw`：`pending === void 0 ~> "tool/call <id> has no advertised tool lifecycle"`；对应源码 `packages/session/format-v3-to-v4/src/relationships.ts:168` 附近）。桥接拼出来的 `${父callId}:defer:1` 从来不是模型发出来的，也就永远不会被 advertise。v1 第一版正是这么写的，代价在实测里兑现了：整份日志在恢复时判 corrupt，会话打不开（4 组 8 条事件，`seq 3243/3244、3419/3420、3426/3427、3538/3539`）。
 
-具体后果（已核对 DSH 源码，非推测）：
+**现在写的是 PTC 事件**，与 `dsh-tool-executor-ptc` 的代调路径逐字段一致（`packages/tool-executor-ptc/src/index.ts` 里 `session.append('tool/ptc-dispatch-start', …)` 与 `'tool/ptc-dispatch', …` 两处）：
 
-- 持久化里只有 `tool_call` 的 call/result。
-- 轨迹面板的工具行来自 `tool/call`，**展示的是原始参数文本**（`packages/client/ui-trajectory/src/client/TrajectoryTable.tsx:1110,1138-1140`）。所以那一行里能看到 `{name, arguments}`——**真工具名和完整参数都在**，结果内容也在桥接的结果里。
-- 丢的是**归属**：真工具没有自己的行、自己的结果卡片、自己的 `presentResult` 渲染；检查器绑定的 schema 是桥接工具的 schema（`trajectory-snapshot-builder.ts:85-92` 按调用名取 schema）。
-- 子行只有一种来路：聊天界面组装 `subCalls` 只认 `tool/ptc-dispatch-start` / `tool/ptc-dispatch`（`packages/client/ui-chat/src/client/conversation-nodes/tool.ts:200,308,367`）。不发这两类事件就没有子行。
+```js
+session.append('tool/ptc-dispatch-start', { rootCallId, parentCallId, subCallId, name, arguments })
+session.append('tool/ptc-dispatch',       { …同上, isError, content, error?, meta? })
+```
 
-决定：**v1 用 A，不补事件**。参数与结果不丢，只少一个"真工具卡片"。
+校验器对这两类事件的要求（`dsh-session-format-v3-to-v4` 的 `dispatch()`）：
 
-后续若要更好的呈现（B），做法是桥接时补发那两类嵌套事件——客户端已有渲染路径，属于纯增量，不改数据模型；代价是借用 PTC 的事件词汇（约 150–250 行），且非 PTC 插件写这类事件的长期兼容性要自己盯。
+- 只要求处于开启的 turn（`requireTurn`），**不需要** `turn`/`step` 字段——这也是当初写 `findStep` 回扫的唯一理由，现已连同 3 条用例一起删除
+- `subCallId` / `rootCallId` / `parentCallId` 必须是字符串；同一 `subCallId` 不能重复 start
+- `parentCallId !== rootCallId` 时，parent 自己必须是一条已知 dispatch 且 root 相同（PTC 里从 `run_code` 里调进来时成立）
+- `tool/ptc-dispatch` 的 `rootCallId`/`parentCallId`/`name`/`arguments` 必须与 start 完全相等（所以收尾事件直接展开 start 的载荷再加结果字段）
+
+效果：聊天界面把代调渲染成**嵌套子行**（`subCalls` 只认这两类事件，`packages/client/ui-chat/src/client/conversation-nodes/tool.ts:200,308,367`），轨迹里不再出现"真工具凭空多出一次平级调用"的假象。
+
+代价：借用了 PTC 的词汇，语义上是"一次程序化派发"；DSH 若改这两个事件的字段，我们跟着改。
+
+### 4.6.1 内层参数：往 pipeline 里必须交对象（实测）
+
+装进 desktop profile 之后第一次真跑就撞上了：模型发出 `tool_call`，工具拿到手时参数校验直接拒掉整次调用：
+
+```
+invalid arguments: "arguments" must be an object
+```
+
+第一版把这个错误归给"schema 声明写成 `object`"，于是改成作者侧的 `json` 节点（编译成 `{}`，不做类型校验）。**这个归因是错的**：`json` 节点确实不校验，改完错误照旧。真正的来源在桥接交出去的东西——
+
+`ToolExecutionInput.arguments` 是**已解析的 JSON 值**，不是文本。`pipeline.createExecution` 只对它做 `snapshotJsonValue` + `deepFreeze`（`packages/tool/src/pipeline.ts:154` 附近），不会 parse；`defineTool` 包装的 `execute` 再拿这份值跑 `validateArgs`（`packages/tool/src/schema.ts:592` 附近）。第一版把 `JSON.stringify(...)` 的**字符串**塞进 `arguments`，于是顶层 schema（永远是 `{type:'object'}`）收到一个字符串，`required: ["name","arguments"]` 逐项判失败，报的就是 `"arguments" must be an object`。`tool_describe` / `tool_call` 这类桥接调用因此**必然**失败，只有全可选参数的工具能蒙混过去。
+
+现在：`arguments: parsed`（对象）交给 pipeline，序列化后的 JSON 文本只用于轨迹事件（PTC 的 `arguments` 字段本身就是 normalized 后的 JSON 文本）。`parseArguments` 的归一化仍在，覆盖上游模型把内层参数写成字符串的情况：
+
+- 对象 → 原样用
+- 字符串 → `JSON.parse`，空串当 `{}`
+- 解析失败或结果不是对象 → 抛带工具名的明确错误（`tool_call("x"): arguments is not valid JSON: ...` / `... must be an object, got array`）
+
+判据一句话：**字符串是模型的输入格式，对象是 pipeline 的入参格式，别把两者混在一层**。
 
 ### 4.7 侧栏面板（客户端包，v1 范围）
 
@@ -210,38 +296,89 @@ manifest 渲染规则：
 
 - **不转常驻**（默认 A）：`tool_describe` 只把 schema 交给模型这一次，工具列表整场不变。这样请求前缀稳定（见 §11.3 的缓存判据）。
 - 面板里**不提供**"describe 后自动常驻"的选项——它会让工具列表在中途变化，破坏缓存前缀，收益也有限（模型本来就能从对话历史里复用 schema）。
-- "已 describe 过"的记录只服务错误文案（§4.2.1），不改变状态、不影响工具列表。
+- "已 describe 过"不构成任何状态：既不进执行器，也不改工具列表（§4.2.1）。
 
 ## 5. 安装与回滚
 
-### 5.1 安装
+### 5.1 插件包自带的 patch
 
-插件包自带 `cordis.patch.yml`，作为 bundle 被加入 profile 时自动生效：
+包里的 `cordis.patch.yml` 做两件事，顺序不能反：
 
 ```yaml
 - id: tool-executor-native
   disabled: true          # 让出唯一执行器位置
 - insert:
     - id: tool-defer
-      name: dsh-tool-defer
+      name: 'dsh-tool-defer'
 ```
 
-理由：patch 不能改已有行的 `name`（`vendor/include/src/patch.ts` 对 name 不一致直接跳过），所以"替换执行器"只能是"禁用 native + 插入自己"。base bundle 里 native 是 `disabled: false`、ptc 是 `disabled: true`，我们只动 native。
+理由：patch 不能改已有行的 `name`（`vendor/include/src/patch.ts` 对 name 不一致直接跳过），所以"替换执行器"只能是"禁用 native + 插入自己"。base bundle 里 native 是 `disabled: false`、ptc 是 `disabled: true`，我们只动 native。profile 的用户层和 home 层都**没有**动过 `tool-executor-native`，所以 bundle 层这行不会被外层覆盖（外层优先级更高，这点核对过）。
 
-用户侧动作只有一条：把 `dsh-tool-defer` 加进 profile 的 bundles（`dsh plugin add` 或手改 `package.json`），重启。
+### 5.2 三条安装路径（实测）
 
-### 5.2 启动期防御
+| 路径 | 做法 | 现状 |
+|---|---|---|
+| registry | `dsh plugin --profile desktop add dsh-tool-defer` | 未发布；发布后 `reconcile()` 会自动补 `dsh.profile.bundles` |
+| 本地 `file:` | profile 的 `package.json` 写 `"dsh-tool-defer": "file:E:/workspace/dsh-tool-defer"` + `bundles` 追加 | 本机 pnpm 装不动（见下），实际落地为拷贝 |
+| 手工拷贝 | 把 `src/`、`package.json`、`cordis.patch.yml` 放进 `<profile>/node_modules/dsh-tool-defer/`，再手写上面两处记账 | **当前使用的就是这条** |
 
-按顺序：
+为什么本机 pnpm 装不动（两条独立的坎）：
 
-1. **能力探测**：`typeof ctx.tools.setExecutor !== 'function'` 或 `projectToolSchema` 不存在 → 打 warning，**不抛错**，静默不生效（DSH 启动是全有或全无，一个插件抛错会拖垮整个应用）。
-2. **被抢占**：`setExecutor` 抛 "Only one tool executor..." → 视为别人已接管（例如 native 没被禁用、或 dsh-ops 的 PTC 行抢先），打 warning 后退出，不做任何补救。
-3. **PTC 让路**：当前作用域已有执行器时一律不动手（同 2）。
-4. **版本**：`peerDependencies` 锁 `@deepseek-ai/dsh` 的窄范围（本机 `0.2.2-rc.1`）。注意这是**启动期**门禁——不满足时 DSH 会跳过该 bundle 而不是安装报错，所以装完要先确认它真挂上了（看 manifest 首行在不在）。
+1. `--offline` 不可用：pnpm 11 的元数据缓存 `E:/cache/pnpm/v11/metadata` 几乎是空的，而离线模式必须靠它解析；网络本身是通的（registry 200，临时目录 `pnpm add` 2.1s 成功）。
+2. profile 的锁文件与 manifest 现在**不一致**：16:37 往 `package.json` 加了依赖，但 `pnpm add` 先失败，锁没更新。`pnpm install --frozen-lockfile` 会直接报
+   `ERR_PNPM_OUTDATED_LOCKFILE … 1 dependencies were added: dsh-tool-defer@file:…`。
 
-### 5.3 回滚
+   注意这不是供应链策略问题——同一份锁文件跑策略检查是通过的（`✓ Lockfile passes supply-chain policies (261 entries)`）。
+   要恢复，把锁文件补两处即可（形状来自 pnpm 自己生成的 `file:` 条目）：
+   `importers..dependencies` 加 `dsh-tool-defer: {specifier: file:…, version: file:…}`，
+   `packages:` 加 `dsh-tool-defer@file:…: {resolution: {directory: …, type: directory}}`。
 
-从 profile bundles 里移除包（或禁用 `tool-defer` 行）→ native 行恢复 `disabled: false` → 重启。插件自身没有持久化状态，不需要清理。
+另外有一条与本插件无关、但影响任何离线重建的坑：profile 里 `dsh-purge-community` 是 GitHub release 的 tarball 依赖，pnpm 每次解析都要 HEAD 它，离线时 `ETIMEDOUT → fetch failed`。**这个 profile 本质上不可离线安装。**
+
+### 5.3 生效与重启
+
+改完代码同步一次：
+
+```bash
+cp -r /e/workspace/dsh-tool-defer/src/. ~/.dsh/profiles/desktop/node_modules/dsh-tool-defer/src/
+```
+
+然后**必须结束进程再启动**：
+
+```bash
+taskkill /IM "DeepSeek Harness.exe" /F
+```
+
+刷新页面、重开窗口都无效——DSH 插件是服务端 ESM 模块，进程内 `import` 一次就进缓存；`cordis.patch.yml` 那类**配置**会热重载，**代码**不会。这一点在实测里踩过：改了 `bridge.js` 后 F5 仍报旧错误，最终确认进程启动时间早于文件修改时间。
+
+### 5.4 第一次改名单会写用户的 patch
+
+面板（或任何调用 `settings.toggleResident` 的代码）第一次写入时，`configEditor.edit` 会在
+`~/.dsh/profiles/<profile>/cordis.patch.yml` 里新增一行：
+
+```yaml
+- id: tool-defer
+  name: dsh-tool-defer
+  config:
+    resident: [...]
+```
+
+这是用户层覆盖，优先级高于 bundle 层，插件升级不会冲掉。改回与默认值完全一致时该行会被自动删除。
+`resident` 声明为 `volatile`，所以这类改动**不会重挂插件**，下一轮请求就生效。
+
+### 5.5 启动期防御（已实现）
+
+`apply()` 按顺序做：
+
+1. **没有执行器缝**（`typeof ctx.tools.setExecutor !== 'function'`）→ 打 warning，静默退出。
+2. **被抢占**（`setExecutor` 抛 "Only one tool executor…"，例如 native 没被禁用或 PTC 行抢先）→ 打 warning，静默退出，**绝不抛错**；DSH 启动是全有或全无，一个插件抛错会拖垮整个应用。
+3. 上述任一情况都**不注册桥接工具、不注册清单段**，避免留下"有工具没清单"的半成品。
+
+版本门禁靠 `peerDependencies`（`>=0.2.2-rc.1 <0.3.0`）。注意它是**启动期**门禁：不满足时 DSH 跳过该 bundle 而不是安装报错，所以装完要先确认 manifest 首行在不在。
+
+### 5.6 回滚
+
+从 profile `bundles` 里移除 `dsh-tool-defer`（并删掉 `node_modules/dsh-tool-defer`）→ native 行恢复 `disabled: false` → 结束进程重启。插件没有自己的持久化状态；用户 patch 里若已有 `tool-defer` 行，一并删掉即可。
 
 ## 6. 兼容性与风险
 
@@ -251,11 +388,11 @@ manifest 渲染规则：
 | dsh-ops 把官方 fs 工具藏了，换成 `ops_*` | 默认名单里带 `ops_*`；名单支持通配正是为这个 |
 | PTC 预设（自带执行器） | 执行器不冲突（作用域不同）。但 `tool_describe`/`tool_call` 是全局注册，PTC 的 SDK 段会把它们也当程序绑定暴露出来，程序里可以再套一层。v1 视为已知限制，加一条验收：PTC 预设会话仍能正常跑 `run_code` |
 | 子代理 | 继承 root 执行器，因此子代理也走折叠。manifest 会按子代理自己的可见工具重算，行为正确但多一层；v1 接受 |
-| MCP 工具名带 `mcp__server__` 前缀，长度大 | manifest 里压缩显示名；`tool_describe` 接受真实名或显示名，内部映射回真实名 |
+| MCP 工具名带 `mcp__server__` 前缀，长度大 | manifest 用真名不压缩（见 §4.4）；`tool_describe` 只认真名 |
 | 模型不读 manifest，直接猜参数调 `tool_call` | 参数校验失败时错误里回带该工具 schema 的必填项摘要，引导重试 |
 | 桥接调用把审批"绕过去" | 不绕：nested dispatch 走同一条 `ToolExecutionPipeline`，`tools/pre-execute` 审批门、guard、post-execute 全部命中（会话记录另见 §4.6）。这一点要用测试钉住 |
 | 面板改名单后没生效 | 改动只影响下一个模型步骤；当前请求已发出 | 面板顶部提示"下一步生效"，不要误判为失败 |
-| 轨迹面板（`ui-trajectory`） | 不需要代码适配：它按 `tool/call` 显示调用与原始参数，桥接后那行是 `tool_call`，真工具名与参数在 JSON 里可见；丢的是真工具独立的行/卡片/schema 绑定（§4.6）。要补齐走 B，属后续增量 |
+| 轨迹面板（`ui-trajectory`） | 不需要代码适配：真工具的 `tool/call`/`tool/result` 由桥接自己写（§4.6），所以会多出一行真工具调用，参数、结果、卡片都正常；唯一少的是聊天界面的"子行"缩进（那要求 PTC 事件词汇） |
 | 上下文插件（`dsh-context`） | 不需要适配：它读会话投影与用量统计，不依赖工具定义；折叠后它的上下文组成数字变小，这正是目的 |
 
 ## 7. 测试
@@ -263,11 +400,12 @@ manifest 渲染规则：
 单测（Jest/vitest 按仓库既有风格，用 `packages/test-support/agent-loop-testkit`）：
 
 1. `describe`：吐出常驻工具的 schema + 两个桥接工具，被折叠工具不出现；`knownNames` 含全部可见工具。
-2. manifest：折叠列表正确、排序稳定、首行计数正确、显示名压缩正确、截断不越界。
+2. manifest：折叠列表正确、排序稳定、首行计数正确、取首句、无描述只列名、不截断。
 3. **manifest 字节稳定性**：可见工具集不变时，连续多轮渲染结果逐字节相同（保护缓存前缀）；工具集变化时只有变化的行变动。
 4. 常驻匹配：精确名、`*` 通配、未命中只警告一次。
 5. 根调用被折叠的工具 → 拒绝且文案含 `tool_describe`。
-5b. 错误文案分级：未 describe 过 → 文案含"先 tool_describe"与该工具参数名；已 describe 过 → 透传校验细节且**不含** describe 提示。
+5b. 拒绝文案：含工具名、"先 tool_describe"、"已取过就直接 tool_call" 两条分支指引。
+5b2. **桥接工具白名单**：`tool_describe` / `tool_call` 的根调用不被拒绝（§4.2 表格第 ③ 行的坑）。
 5c. 宽松模式（`orphanPolicy: lenient`）下根调用放行，由工具自身校验兜底。
 6. `tool_describe`：返回 schema；未知名字 → 明确错误；超过 10 个 → 明确错误。
 7. `tool_call` → 嵌套执行成功；**审批先于执行**（断言 `tools/pre-execute` 被调用）；结果内容与直接调用一致。
@@ -306,7 +444,7 @@ manifest 渲染规则：
 6. **包名 `dsh-tool-defer`，工具名 `tool_describe` / `tool_call`**；注册时若名字已被占用则加 `defer_` 前缀并记录。
 7. **不改动调用链、不做 schema 瘦身**：工具对模型真隐藏，桥接照旧；轨迹面板的呈现按 §4.6 的 A 处理。
 8. **工具列表整场恒定**（常驻 + 2 个桥接），不做解锁式，目的见 §11.3：保护缓存前缀。
-9. **严格模式为默认**（`orphanPolicy: strict`），"是否 describe 过"只用于改善错误文案，不作放行判断（§4.2.1）。
+9. **严格模式为默认**（`orphanPolicy: strict`）；执行器不保存"describe 过什么"，文案自带两条分支（§4.2.1）。
 10. **侧栏面板 v1 只做清单 + 常驻开关 + 调试可视化**，开关写全局配置；会话级开关、describe 后转常驻均不做（§4.7、§4.8）。
 
 ## 10. 规模
