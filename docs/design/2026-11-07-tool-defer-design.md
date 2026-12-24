@@ -25,9 +25,9 @@ DeepSeek Harness（下称 DSH）每轮把**所有可见工具的完整定义**�
 1. 系统提示里一段 manifest：
 
 ```
-[tool-defer v1] 12 resident · 64 deferred. Call tool_describe(name) for parameters, then tool_call(name, args).
-- mcp_github_issue_read — 读 issue 与评论
-- mcp_github_issue_write — 创建或更新 issue
+[tool-defer v1] 12 resident · 64 deferred. Calling a deferred tool by its own name is rejected. Call tool_describe(name) for parameters, then tool_call(name, args).
+- mcp_github_issue_read(owner, repo, issue_number) — 读 issue 与评论
+- mcp_github_issue_write(owner, repo, title, body?) — 创建或更新 issue
 - mcp_playwright_browser_click — 点击页面元素
 ...
 ```
@@ -145,6 +145,8 @@ tool body              ← 真正执行
 1. **`reject` 会被调用不止一次**。`executionMode()`（调度分类）和 `prepare()` 各调一次，所以它必须是**纯函数**——不能有副作用、不能依赖调用次数。
 2. **未注册的名字永远不会进来**。`createExecution` 先算 `visible = get(...)`，只有 `visible !== undefined` 才调 `reject`；名字不存在时 DSH 自己在 dispatch 阶段报 `ToolNotFoundError`。
 
+拒绝文案现在还会附上该工具的参数签名（从最近一次 `describe(tools)` 记下的当步定义里取，纯展示用途）；`tool_call` 内层参数校验失败时，错误原文后追加一句 `Call tool_describe(["<name>"]) for the exact parameter schema.`。
+
 ### 4.2.1 为什么不需要"记录 describe 过哪些工具"
 
 早期设计想在执行器里维护 `WeakMap<Agent, Set<string>>`，据此把错误文案分成"先 describe"和"参数填错"两种。这个状态后来删掉了，原因有两个：
@@ -190,10 +192,10 @@ sections = [{
 manifest 渲染规则：
 
 - 首行固定标记 `[tool-defer v1] N resident · M deferred`——掉了模型自己会发现说不出来，方便排查。
-- 被折叠的每个工具一行：`- <name> — <一句用途>`。
+- 被折叠的每个工具一行：`- <name>(必填, 可选?) — <一句用途>`。参数签名只列顶层 `properties` 的参数名（必填在前、可选带 `?`，最多 8 个、超出补 `…`）；没有参数就不带括号。首行同时写明“直接调被折叠工具会被拒”。
 - 一句用途取工具 description 的第一句（按 `。 . ! ? \n` 切分后取第一段并 trim），**不截断**。实测代价：124 个折叠工具共 11,190 字符（原 schema 128,356，占 8.7%）；最长一行 245 字符（`subagent`）。
 - **用真名，不压缩**（不把 `mcp__github__issue_write` 显示成 `github_issue_write`）。理由：省不到 25% 的字符，却要多一张「显示名 → 真名」映射表并处理撞名；`tool_describe` 因此只需认真名。
-- 没有 description 的工具只输出 `- <name>`，不留破折号。
+- 没有 description 的工具只输出 `- <name>`（有参数时带签名），不留破折号。
 - section 的 `order` 取自系统提示的闭集序号表，没有专用槽位，固定用一个值，放在工具类引导之后、PTC SDK 段之前；不新增序号。
 
 ### 4.5 常驻名单

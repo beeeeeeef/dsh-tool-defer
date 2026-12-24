@@ -197,11 +197,12 @@ compress.requireNudge: true  → 模型也不该主动压
 4. **代调路径必须有"合法形状"清单**。事故 A 的根因是猜形状；现在的 PTC 方案是抄了 DSH 自己的写法
    （`batch.ts`），所以稳定。规则：**任何自造事件前，先在 DSH 源码里找到同类事件的发送点**。
 
-## 6. 待办（只列，不动手）
+## 6. 待办
 
-1. `apply` 加启动期对账：bili 在场且 `compress` 非常驻 → warn。（5 行，收益最大）
-2. 评估把常驻名单从 6 个 ACP 工具压到 2 个（`compress`、`acp_status`）是否仍能让 bili 的 surface 判 on。
-   若可以，工具块回到 17k 左右。
+1. **已做**：`apply` 启动期对账：bili 在场且 `compress` 非常驻 → warn。见 `src/index.js` 的 `checkSurface`（每轮装配提示词时检查，warn 一次）。
+2. **已做（比原计划更狠）**：常驻只留 `compress` 一个 ACP 工具（不保留 `acp_status`）。2026-12-23 重启后实测
+   14 个工具 / 16,507 字符（重启前 19 个 / 21,785 字符），bili surface 仍 on；详见 `docs/analysis/2026-12-21-efficacy.md` §8。
 3. `ledger.mjs` 增加"describe/call 比值"列，作为折叠是否划算的日常指标。
 4. 设计文档补一节《广告面协议》：说明折叠方需要提供什么声明、探测方应如何读。
 5. 给 bili 提一个 issue（或本地 patch）：surface 探测改为"顶层 tools ∪ tool-defer 声明"。
+6. 侧栏面板（见设计文档 §4.7）：设计进行中。

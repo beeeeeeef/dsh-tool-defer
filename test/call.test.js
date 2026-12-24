@@ -155,6 +155,21 @@ describe('tool_call', () => {
     expect(settled.data.error).toEqual({ name: 'Error', code: 'X' })
   })
 
+  it('内层入参校验失败时追加 tool_describe 提示，其他失败不加', async () => {
+    const invalid = {
+      content: [{ type: 'text', text: 'Error: invalid arguments: missing required property "q"' }],
+      isError: true,
+      error: { message: 'invalid arguments: missing required property "q"', info: { name: 'ToolArgsError', code: 'INVALID_ARGS' } },
+    }
+    const tool = createCallTool(fakeCtx(() => definition('web_search')), { pipeline: fakePipeline({ complete: vi.fn(async () => invalid) }) })
+    await expect(tool.execute({ name: 'web_search', arguments: {} }, fakeExec(undefined, { agent: undefined })))
+      .rejects.toThrow('invalid arguments: missing required property "q" Call tool_describe(["web_search"]) for the exact parameter schema.')
+
+    const other = createCallTool(fakeCtx(() => definition('web_search')), { pipeline: fakePipeline({ complete: vi.fn(async () => failure) }) })
+    await expect(other.execute({ name: 'web_search', arguments: {} }, fakeExec(undefined, { agent: undefined })))
+      .rejects.toThrow(/^boom$/)
+  })
+
   it('转交嵌套的附加上下文与收尾标记', async () => {
     const context = { role: 'user', content: [{ type: 'text', text: 'note' }] }
     const pipeline = fakePipeline({

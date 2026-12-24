@@ -11,18 +11,18 @@
 
 | | 装之前 | 装之后 |
 |---|---|---|
-| 每轮发给模型的工具定义 | 163 个 / 147,884 字符 | **13 个 / 15,468 字符** |
+| 每轮发给模型的工具定义 | 163 个 / 147,884 字符 | **14 个 / 16,507 字符** |
 | 系统提示里的清单 | — | 145 行、约 12,000 字符 |
-| 工具定义体积 | 100% | **10.5%** |
+| 工具定义体积 | 100% | **11.2%** |
 
-数字来自会话日志的 `request/header.tools`，可用 `tools/preview.mjs` 复算。
+数字来自会话日志的 `request/header.tools`，可用 `tools/preview.mjs` 复算。“装之后”是 2026-12-23 本机实测（12 个常驻工具，其中 ACP 只留 `compress`，另加 2 个桥接工具）；默认常驻名单见下文，具体数量取决于你的工具集。
 
 ## 工作原理
 
 三件事，都在 `ToolExecutor` 这一层：
 
-1. **`describe()`**：只发常驻工具的 schema，加上两个桥接工具。被折叠的工具只出现在清单里。
-2. **`reject()`**：模型直接调用被折叠的工具时拦下（在审批与执行之前），错误里指路“先 `tool_describe`”。
+1. **`describe()`**：只发常驻工具的 schema，加上两个桥接工具。被折叠的工具只出现在清单里；清单行在名字后附**参数签名**（必填在前、可选带 `?`，最多列 8 个，如 `- web_search(queries, count?) — …`），模型不取 schema 也能拼出参数名正确的 `tool_call`。
+2. **`reject()`**：模型直接调用被折叠的工具时拦下（在审批与执行之前），错误里指路“先 `tool_describe`”，并带上该工具的参数签名。
 3. **桥接**：`tool_describe(names)` 取参数，`tool_call(name, arguments)` 代调。代调走完整的
    `ToolExecutionPipeline`，审批、guard、`tools/post-execute`、日志全部照常命中；嵌套调用写成
    `tool/ptc-dispatch-start` / `tool/ptc-dispatch`，聊天界面会把它渲染成子行。
@@ -30,9 +30,9 @@
 模型每轮看到的东西：
 
 ```
-[tool-defer v1] 11 resident · 145 deferred. Call tool_describe(name) for parameters, then tool_call(name, args).
+[tool-defer v1] 11 resident · 145 deferred. Calling a deferred tool by its own name is rejected. Call tool_describe(name) for parameters, then tool_call(name, args).
 - create_goal — Create a persisted goal that keeps this session working across automatic continuation rounds
-- mcp__github__issue_read — Get information about a specific issue in a GitHub repository.
+- mcp__github__issue_read(owner, repo, issue_number) — Get information about a specific issue in a GitHub repository.
 ...
 ```
 
@@ -79,7 +79,7 @@ cp -r /e/workspace/dsh-tool-defer/src/. ~/.dsh/profiles/desktop/node_modules/dsh
 1. 工具列表从上百个降到“常驻 + 2 个桥接”，系统提示里多出一段 `[tool-defer v1] …` 清单。
 2. 被折叠的工具**仍然注册着、仍然有权限**——折叠只省 token，不改变权限。真正的边界是审批、sandbox
    和工具自身的校验。
-3. **第一次在面板里改常驻名单后**，你的 `~/.dsh/profiles/<profile>/cordis.patch.yml` 会多出一行：
+3. **通过面板改常驻名单后**（面板尚在设计阶段，见 `docs/design/2026-11-07-tool-defer-design.md` §4.7），你的 `~/.dsh/profiles/<profile>/cordis.patch.yml` 会多出一行：
 
    ```yaml
    - id: tool-defer
@@ -120,7 +120,7 @@ cp -r /e/workspace/dsh-tool-defer/src/. ~/.dsh/profiles/desktop/node_modules/dsh
 ## 开发
 
 ```bash
-npm test                 # 74 条单测
+npm test                 # 84 条单测
 node tools/preview.mjs   # 用真实会话日志渲染清单，看体积
 ```
 

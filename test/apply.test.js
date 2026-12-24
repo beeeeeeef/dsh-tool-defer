@@ -81,6 +81,50 @@ describe('apply', () => {
   })
 })
 
+describe('bili 对账', () => {
+  const compress = { name: 'compress', description: '折叠。', parameters: {} }
+
+  it('compress 可见却非常驻：装配提示词时警告一次', () => {
+    const { ctx, section } = fakeCtx()
+    const warn = vi.fn()
+    ctx.logger = { warn }
+    ctx.tools.definitions = () => [compress]
+    apply(ctx, { resident: ['bash'] })
+    const { text } = section.mock.calls[0][0]
+    text({ scope: 'agent', toolSet: 'set' })
+    text({ scope: 'agent', toolSet: 'set' })
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(warn.mock.calls[0][0]).toMatch(/compress is visible but not in the resident list/)
+  })
+
+  it('compress 命中常驻模式时不警告', () => {
+    const { ctx, section } = fakeCtx()
+    const warn = vi.fn()
+    ctx.logger = { warn }
+    ctx.tools.definitions = () => [compress]
+    apply(ctx, { resident: ['comp*'] })
+    section.mock.calls[0][0].text({ scope: 'agent', toolSet: 'set' })
+    expect(warn).not.toHaveBeenCalled()
+  })
+
+  it('volatile 名单修好/改坏会重新对账', () => {
+    const { ctx, section } = fakeCtx()
+    const warn = vi.fn()
+    let patterns = ['bash']
+    ctx.logger = { warn }
+    ctx.tools.definitions = () => [compress]
+    apply(ctx, { resident: { get: () => patterns } })
+    const { text } = section.mock.calls[0][0]
+    text({ scope: 'agent', toolSet: 'set' })
+    patterns = ['bash', 'compress']
+    text({ scope: 'agent', toolSet: 'set' })
+    expect(warn).toHaveBeenCalledTimes(1)
+    patterns = ['bash']
+    text({ scope: 'agent', toolSet: 'set' })
+    expect(warn).toHaveBeenCalledTimes(2)
+  })
+})
+
 describe('启动期让路', () => {
   it('setExecutor 被抢占时只警告，不抛错，也不留下桥接工具', () => {
     const register = vi.fn()

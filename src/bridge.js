@@ -112,6 +112,19 @@ function asArgumentsObject(value, name) {
 }
 
 /**
+ * 目标工具的入参校验失败时，补一句去哪拿准确 schema。
+ * 只认 DSH 的 ToolArgsError（code INVALID_ARGS）；其他失败原样透传。
+ * @param {{ message?: string, info?: { code?: string } } | undefined} error pipeline 的错误对象。
+ * @param {string} name 目标工具名。
+ * @returns {string} 需要追加的提示；不是入参校验错误时返回空串。
+ */
+function argumentErrorHint(error, name) {
+  const message = error?.message ?? ''
+  if (error?.info?.code !== 'INVALID_ARGS' && !message.startsWith('invalid arguments: ')) return ''
+  return ` Call tool_describe([${JSON.stringify(name)}]) for the exact parameter schema.`
+}
+
+/**
  * 造 `tool_call` 的定义。
  *
  * 代调用走完整的 pipeline（prepare → dispatch → complete），所以嵌套调用和模型直调
@@ -202,7 +215,8 @@ export function createCallTool(ctx, { pipeline }) {
         const text = result.content
           .flatMap(block => block.type === 'text' ? [block.text] : [])
           .join('\n')
-        throw new Error(result.error?.message ?? (text === '' ? 'tool call failed' : text))
+        const message = result.error?.message ?? (text === '' ? 'tool call failed' : text)
+        throw new Error(`${message}${argumentErrorHint(result.error, args.name)}`)
       }
       for (const context of result.additionalContexts ?? []) exec.deferContext(context)
       if (result.concludesTurn) exec.concludeTurn()

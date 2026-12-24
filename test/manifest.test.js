@@ -5,7 +5,7 @@ import { renderManifest } from '../src/manifest.js'
 const tool = (name, description) => ({ name, description })
 
 const HEADER = (r, d) =>
-  `[tool-defer v1] ${r} resident · ${d} deferred. Call tool_describe(name) for parameters, then tool_call(name, args).`
+  `[tool-defer v1] ${r} resident · ${d} deferred. Calling a deferred tool by its own name is rejected. Call tool_describe(name) for parameters, then tool_call(name, args).`
 
 describe('renderManifest', () => {
   it('首行给出计数和使用指引', () => {
@@ -59,5 +59,25 @@ describe('renderManifest', () => {
   it('同样输入连续渲染两次逐字节相同', () => {
     const tools = [tool('b', 'bb'), tool('a', 'aa')]
     expect(renderManifest(tools, [])).toBe(renderManifest(tools, []))
+  })
+
+  it('参数签名只列参数名：必填在前、可选带 ?', () => {
+    const web = {
+      name: 'web_search',
+      description: 'Search the web.',
+      parameters: { type: 'object', properties: { count: { type: 'number' }, queries: { type: 'array' } }, required: ['queries'] },
+    }
+    expect(renderManifest([web], []).split('\n')[1]).toBe('- web_search(queries, count?) — Search the web')
+  })
+
+  it('没有参数的工具不带括号', () => {
+    const acp = { name: 'acp_status', description: '', parameters: { type: 'object', properties: {} } }
+    expect(renderManifest([acp], []).split('\n')[1]).toBe('- acp_status')
+  })
+
+  it('参数超过 8 个时截断，必填仍排在最前', () => {
+    const properties = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`p${i}`, { type: 'string' }]))
+    const many = { name: 'many', description: 'x', parameters: { type: 'object', properties, required: ['p9'] } }
+    expect(renderManifest([many], []).split('\n')[1]).toBe('- many(p9, p0?, p1?, p2?, p3?, p4?, p5?, p6?, …) — x')
   })
 })

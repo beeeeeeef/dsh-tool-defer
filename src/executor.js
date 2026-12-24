@@ -10,7 +10,7 @@
  */
 import { projectToolSchema, ToolNotFoundError } from '@deepseek-ai/dsh-tools'
 import { executeToolBatch } from '@deepseek-ai/dsh-tools/pipeline'
-import { renderManifest } from './manifest.js'
+import { parameterSignature, renderManifest } from './manifest.js'
 import { matchesResident } from './resident.js'
 
 /**
@@ -19,9 +19,10 @@ import { matchesResident } from './resident.js'
  * @param {string} name 被拒绝的工具名。
  * @returns {string} 模型可读的补救指引。
  */
-const advice = name =>
-  `its parameter schema was not sent to the model. Call tool_describe(["${name}"]) to read `
-  + `the parameters, then tool_call("${name}", {...}); if you already have them, call tool_call directly.`
+const advice = (name, signature = '') =>
+  `its parameter schema was not sent to the model.${signature === '' ? '' : ` Parameters: ${signature}.`} `
+  + `Call tool_describe(["${name}"]) to read the parameters, `
+  + `then tool_call("${name}", {...}); if you already have them, call tool_call directly.`
 
 /** 名字排序：按 code unit 比较，任何机器结果一致，保证请求前缀字节稳定。 */
 const byName = (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
@@ -34,6 +35,8 @@ export class DeferExecutor {
   #bridges
   /** @type {'strict' | 'lenient'} */
   #orphanPolicy
+  /** @type {Map<string, import('@deepseek-ai/dsh-tools').ToolDefinition>} */
+  #definitions = new Map()
   /** @type {import('@deepseek-ai/dsh-tools/pipeline').ToolExecutionPipeline | undefined} */
   #pipeline
   /** @type {() => number} */
@@ -97,6 +100,7 @@ export class DeferExecutor {
    *   knownNames 含全部可见工具名，供提示词顺序校验使用。
    */
   describe(tools) {
+    this.#definitions = new Map(tools.map(tool => [tool.name, tool]))
     const patterns = this.patterns()
     const resident = []
     const bridges = []
@@ -139,6 +143,7 @@ export class DeferExecutor {
     if (nested) return undefined
     if (this.#bridges.includes(name)) return undefined
     if (matchesResident(name, this.patterns())) return undefined
-    return new ToolNotFoundError(name, advice(name))
+    const signature = parameterSignature(this.#definitions.get(name)?.parameters)
+    return new ToolNotFoundError(name, advice(name, signature))
   }
 }

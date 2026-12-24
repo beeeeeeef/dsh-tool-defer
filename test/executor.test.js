@@ -96,6 +96,20 @@ describe('DeferExecutor.reject', () => {
     expect(error.message).toContain('tool_call')
   })
 
+  it('describe 过的工具，拒绝文案带上参数签名（必填在前、可选带 ?）', () => {
+    const executor = make()
+    executor.describe([{
+      name: 'web_search',
+      description: '查网页',
+      parameters: {
+        type: 'object',
+        properties: { queries: { type: 'array' }, limit: { type: 'number' } },
+        required: ['queries'],
+      },
+    }])
+    expect(executor.reject('web_search', false).message).toContain('Parameters: (queries, limit?)')
+  })
+
   it('宽松模式下一律放行', () => {
     const executor = make({ orphanPolicy: 'lenient' })
     expect(executor.reject('mcp__github__issue_write', false)).toBeUndefined()

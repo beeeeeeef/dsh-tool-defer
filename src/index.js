@@ -10,6 +10,7 @@ import { ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
 import { TOOL_CALL, TOOL_DESCRIBE, createCallTool, createDescribeTool } from './bridge.js'
 import { Config, DEFAULT_RESIDENT } from './config.js'
 import { DeferExecutor } from './executor.js'
+import { matchesResident } from './resident.js'
 
 export { Config }
 
@@ -70,6 +71,20 @@ export function apply(ctx, config = {}) {
   }
   ctx.tools.register(createDescribeTool(ctx))
   ctx.tools.register(createCallTool(ctx, { pipeline }))
+  // 对账：billion-context 的 surface 探测只认顶层工具名里的 `compress`；它一旦被折叠，
+  // bili 既不报错也不会再注入压缩 nudge，上下文只进不出。每轮装配提示词时顺手看一眼，
+  // 名单改坏的那一刻就警告，而不是一周后才从数据里发现。
+  let surfaceWarned = false
+  const checkSurface = (tools) => {
+    const hidden = tools.some(tool => tool.name === 'compress') && !matchesResident('compress', executor.patterns())
+    if (!hidden) {
+      surfaceWarned = false
+      return
+    }
+    if (surfaceWarned) return
+    surfaceWarned = true
+    warn(ctx, 'compress is visible but not in the resident list: billion-context only checks top-level tools, so its compression nudges are off. Add "compress" to the resident list.')
+  }
   // 清单段紧挨在 TOOLS_SDK 之前：落在全部单工具说明之后，SDK 说明之前。
   // `text` 拿到的是装配上下文，所以清单在这里现算——`when` 条件会让工具集中途变化。
   ctx.systemPrompt.section({
@@ -77,6 +92,10 @@ export function apply(ctx, config = {}) {
     order: ctx.systemPrompt.getSectionOrder('TOOLS_SDK') - 10,
     // 工具描述里可能出现 `{{...}}`，交给插值器会被当成未定义变量直接抛错。
     interpolate: false,
-    text: ({ scope, toolSet }) => executor.manifest(ctx.tools.definitions(scope, toolSet)),
+    text: ({ scope, toolSet }) => {
+      const tools = ctx.tools.definitions(scope, toolSet)
+      checkSurface(tools)
+      return executor.manifest(tools)
+    },
   })
 }
