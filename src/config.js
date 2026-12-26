@@ -26,4 +26,14 @@ export const Config = z.object({
   orphanPolicy: z.union(['strict', 'lenient'])
     .description('strict rejects a direct call to a deferred tool and points at tool_describe; lenient lets the tool validate instead.')
     .default('strict'),
+  manifest: z.object({
+    signatures: z.boolean()
+      .description('Include the parameter signature in each deferred-tool manifest line.')
+      .default(true),
+    summaryChars: z.natural()
+      .description('Truncate the manifest summary to this many characters (0 = no truncation).')
+      .default(0),
+  })
+    .description('Shape of the deferred-tools manifest in the system prompt.')
+    .default({ signatures: true, summaryChars: 0 }),
 })

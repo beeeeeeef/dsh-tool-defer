@@ -23,7 +23,7 @@ const fakeCtx = () => {
 describe('apply', () => {
   it('插件名与注入的服务', () => {
     expect(name).toBe('tool-defer')
-    expect(inject).toEqual(['tools', 'systemPrompt'])
+    expect(inject).toEqual(['tools', 'systemPrompt', 'agents'])
   })
 
   it('注册执行器：一个作用域只挂一个', () => {
@@ -152,5 +152,21 @@ describe('启动期让路', () => {
     const ctx = { logger: { warn }, systemPrompt: { getSectionOrder: () => 5000 }, tools: { register: vi.fn() } }
     expect(() => apply(ctx)).not.toThrow()
     expect(warn.mock.calls[0][0]).toMatch(/no tool-executor seam/)
+  })
+})
+
+describe('面板 host 半边', () => {
+  it('有 inject 时把 toolDefer 服务挂到 typert', () => {
+    const { ctx } = fakeCtx()
+    let callback
+    ctx.inject = vi.fn((names, next) => { callback = next })
+    apply(ctx, { resident: ['bash'] })
+
+    expect(ctx.inject).toHaveBeenCalledWith(['typert'], expect.any(Function))
+    const provide = vi.fn()
+    const register = vi.fn()
+    callback({ provide, typert: { register } })
+    expect(provide.mock.calls[0][0]).toBe('toolDefer')
+    expect(register.mock.calls[0][0].package).toBe('dsh-tool-defer')
   })
 })

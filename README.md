@@ -79,7 +79,7 @@ cp -r /e/workspace/dsh-tool-defer/src/. ~/.dsh/profiles/desktop/node_modules/dsh
 1. 工具列表从上百个降到“常驻 + 2 个桥接”，系统提示里多出一段 `[tool-defer v1] …` 清单。
 2. 被折叠的工具**仍然注册着、仍然有权限**——折叠只省 token，不改变权限。真正的边界是审批、sandbox
    和工具自身的校验。
-3. **通过面板改常驻名单后**（面板尚在设计阶段，见 `docs/design/2026-11-07-tool-defer-design.md` §4.7），你的 `~/.dsh/profiles/<profile>/cordis.patch.yml` 会多出一行：
+3. **通过面板改常驻名单后**（左侧「工具折叠」是全局面板：全局常驻名单、全局工具目录、折叠工具被直接调用时的策略与 manifest 选项；会话上方的「工具折叠」页签：本会话准入工具、常驻/折叠状态、调用次数与 manifest 预览，见 `docs/design/2026-11-07-tool-defer-design.md` §4.7），你的 `~/.dsh/profiles/<profile>/cordis.patch.yml` 会多出一行：
 
    ```yaml
    - id: tool-defer
@@ -99,12 +99,19 @@ cp -r /e/workspace/dsh-tool-defer/src/. ~/.dsh/profiles/desktop/node_modules/dsh
   config:
     resident: [bash, pwsh, read, write, edit, glob, grep, 'ops_*']
     orphanPolicy: strict
+    manifest:
+      signatures: true
+      summaryChars: 0
 ```
 
 | 字段 | 默认值 | 含义 |
 |---|---|---|
 | `resident` | 见上 | 常驻工具名，支持 `*` 后缀通配。`volatile`：改完不重启插件，下一轮生效 |
 | `orphanPolicy` | `strict` | `strict`：直接调被折叠工具 → 拒绝并指路 `tool_describe`；`lenient`：放行，交给工具自己校验 |
+| `manifest.signatures` | `true` | 清单行是否带 `(参数名, 可选?)` 签名；关掉每行只留名字与用途 |
+| `manifest.summaryChars` | `0` | 清单里描述首句的截断长度；0 = 不截断，超出以 `…` 结尾 |
+
+后三项不是 volatile：在面板里改完会经 `configEditor` 写盘并让插件行重新 `apply`（下一轮生效）。
 
 匹配不上的名字只是不生效，不报错——换一台机器、换一套插件时名单里有冗余项是正常的。
 
@@ -120,7 +127,7 @@ cp -r /e/workspace/dsh-tool-defer/src/. ~/.dsh/profiles/desktop/node_modules/dsh
 ## 开发
 
 ```bash
-npm test                 # 84 条单测
+npm test                 # 108 条单测
 node tools/preview.mjs   # 用真实会话日志渲染清单，看体积
 ```
 

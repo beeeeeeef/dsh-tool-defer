@@ -80,4 +80,15 @@ describe('renderManifest', () => {
     const many = { name: 'many', description: 'x', parameters: { type: 'object', properties, required: ['p9'] } }
     expect(renderManifest([many], []).split('\n')[1]).toBe('- many(p9, p0?, p1?, p2?, p3?, p4?, p5?, p6?, …) — x')
   })
+  it('signatures:false 去掉参数签名，保留名字与用途', () => {
+    const web = { name: 'web_search', description: 'Search the web.', parameters: { type: 'object', properties: { queries: { type: 'array' } }, required: ['queries'] } }
+    expect(renderManifest([web], [], { signatures: false }).split('\n')[1]).toBe('- web_search — Search the web')
+  })
+
+  it('summaryChars 截断描述首句并补省略号，0 表示不截断', () => {
+    const long = tool('y', 'x'.repeat(30) + '。尾巴')
+    expect(renderManifest([long], [], { summaryChars: 10 }).split('\n')[1]).toBe(`- y — ${'x'.repeat(10)}…`)
+    expect(renderManifest([long], [], { summaryChars: 0 }).split('\n')[1]).toBe(`- y — ${'x'.repeat(30)}`)
+    expect(renderManifest([long], [], { summaryChars: 100 }).split('\n')[1]).toBe(`- y — ${'x'.repeat(30)}`)
+  })
 })

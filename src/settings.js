@@ -55,9 +55,40 @@ export function createSettings(ctx, { readResident }) {
     return next
   }
 
+  /**
+   * 写非 volatile 的配置字段（orphanPolicy / manifest）。其余字段原样保留，
+   * 写入后由 Loader 按普通生命周期重新 apply 插件（与 volatile 的 resident 不同）。
+   * @param {(current: object) => object} change 基于当前原始配置算出下一份配置。
+   * @returns {Promise<void>}
+   */
+  async function update(change) {
+    const editor = editorOf()
+    const entry = entryOf()
+    await editor.edit(entry, change)
+  }
+
+  /**
+   * @param {'strict' | 'lenient'} value 新的兜底策略。
+   * @returns {Promise<void>}
+   */
+  async function setOrphanPolicy(value) {
+    await update(current => ({ ...current, orphanPolicy: value }))
+  }
+
+  /**
+   * 合并写 manifest 格式选项（signatures / summaryChars）。
+   * @param {{ signatures?: boolean, summaryChars?: number }} options 要改的字段。
+   * @returns {Promise<void>}
+   */
+  async function setManifestOptions(options) {
+    await update(current => ({ ...current, manifest: { ...(current.manifest ?? {}), ...options } }))
+  }
+
   return {
     readResident,
     setResident,
+    setOrphanPolicy,
+    setManifestOptions,
     /**
      * 把单个工具加入或移出常驻名单。
      * @param {string} name 工具名（精确名，不是模式）。

@@ -41,6 +41,8 @@ export class DeferExecutor {
   #pipeline
   /** @type {() => number} */
   #maxParallel
+  /** @type {{ signatures?: boolean, summaryChars?: number }} */
+  #manifestOptions
 
   /**
    * @param {object} [options]
@@ -49,17 +51,20 @@ export class DeferExecutor {
    * @param {readonly string[]} [options.bridges] 桥接工具名，始终发给模型、始终可调。
    * @param {'strict' | 'lenient'} [options.orphanPolicy] 直接调用被折叠工具时的策略。
    * @param {() => number} [options.maxParallel] 并发上限读取函数。
+   * @param {{ signatures?: boolean, summaryChars?: number }} [options.manifestOptions] 清单格式选项。
    */
   constructor({
     resident = [],
     bridges = [],
     orphanPolicy = 'strict',
     maxParallel = () => 10,
+    manifestOptions = {},
   } = {}) {
     this.#resident = resident
     this.#bridges = bridges
     this.#orphanPolicy = orphanPolicy
     this.#maxParallel = maxParallel
+    this.#manifestOptions = manifestOptions
   }
 
   /**
@@ -74,13 +79,15 @@ export class DeferExecutor {
   /**
    * 清单正文：被折叠工具的一行式目录，交给插件入口注册成系统提示的一节。
    *
+   * 桥接工具不进清单：它们始终以 schema 发给模型，不是折叠工具。
    * 用普通方法而不是预置的 section 对象，是因为 `systemPrompt.section()` 的 `text`
    * 拿到的是装配上下文（`scope`/`toolSet`），工具清单得由调用方自己算好传进来。
    * @param {readonly import('@deepseek-ai/dsh-tools').ToolDefinition[]} tools 当步可见工具。
    * @returns {string} 清单正文；全部常驻时为空串，整段自动消失。
    */
   manifest(tools) {
-    return renderManifest(tools, this.patterns())
+    const listed = tools.filter(tool => !this.#bridges.includes(tool.name))
+    return renderManifest(listed, this.patterns(), this.#manifestOptions)
   }
 
   /**

@@ -46,9 +46,13 @@ export function parameterSignature(parameters) {
  * 渲染工具清单。
  * @param {readonly {name: string, description?: string, parameters?: object}[]} tools 本轮可见工具。
  * @param {readonly string[]} patterns 常驻名单。
+ * @param {object} [options] 清单格式选项（manifest.signatures / manifest.summaryChars）。
+ * @param {boolean} [options.signatures] 是否在行内带参数签名，默认 true。
+ * @param {number} [options.summaryChars] 描述首句截断长度（0 = 不截断），默认 0。
  * @returns {string} 清单文本；没有折叠工具时返回空字符串，让系统提示不留空壳。
  */
-export function renderManifest(tools, patterns) {
+export function renderManifest(tools, patterns, options = {}) {
+  const { signatures = true, summaryChars = 0 } = options ?? {}
   const deferred = tools
     .filter(tool => !matchesResident(tool.name, patterns))
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
@@ -61,8 +65,11 @@ export function renderManifest(tools, patterns) {
     + 'Call tool_describe(name) for parameters, then tool_call(name, args).'
 
   const lines = deferred.map((tool) => {
-    const summary = firstSentence(tool.description ?? '')
-    const signature = parameterSignature(tool.parameters)
+    const raw = firstSentence(tool.description ?? '')
+    const summary = summaryChars > 0 && raw.length > summaryChars
+      ? `${raw.slice(0, summaryChars).trimEnd()}…`
+      : raw
+    const signature = signatures === false ? '' : parameterSignature(tool.parameters)
     return summary === '' ? `- ${tool.name}${signature}` : `- ${tool.name}${signature} — ${summary}`
   })
 

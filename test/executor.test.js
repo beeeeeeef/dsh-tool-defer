@@ -138,7 +138,26 @@ describe('DeferExecutor.manifest', () => {
     expect(make().manifest([...TOOLS, tool('extra_tool', '新工具')])).toContain('extra_tool')
   })
 
+  it('桥接工具不进清单，也不计入 deferred', () => {
+    const rendered = make().manifest(TOOLS)
+    expect(rendered).not.toContain('- tool_call')
+    expect(rendered).not.toContain('- tool_describe')
+    expect(rendered.split('\n')[0]).toContain('3 resident · 1 deferred')
+  })
+
   it('全部常驻时返回空串，整段自动消失', () => {
     expect(make({ resident: ['*'] }).manifest(TOOLS)).toBe('')
+  })
+
+  it('manifestOptions 传给 renderManifest：可关闭签名、截断摘要', () => {
+    const web = {
+      name: 'web_search',
+      description: 'Search the web.',
+      parameters: { type: 'object', properties: { queries: { type: 'array' } }, required: ['queries'] },
+    }
+    expect(new DeferExecutor({ resident: [], bridges: [], manifestOptions: { signatures: false } }).manifest([web]).split('\n')[1])
+      .toBe('- web_search — Search the web')
+    expect(new DeferExecutor({ resident: [], bridges: [], manifestOptions: { summaryChars: 10 } }).manifest([web]).split('\n')[1])
+      .toBe('- web_search(queries) — Search the…')
   })
 })

@@ -10,7 +10,9 @@ import { ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
 import { TOOL_CALL, TOOL_DESCRIBE, createCallTool, createDescribeTool } from './bridge.js'
 import { Config, DEFAULT_RESIDENT } from './config.js'
 import { DeferExecutor } from './executor.js'
+import { registerPanel, resolveAgentTools } from './panel.js'
 import { matchesResident } from './resident.js'
+import { createSettings } from './settings.js'
 
 export { Config }
 
@@ -27,8 +29,8 @@ function warn(ctx, message) {
 /** Cordis 插件名。 */
 export const name = 'tool-defer'
 
-/** 注入的服务：工具注册表与系统提示（取清单段的位置）。 */
-export const inject = ['tools', 'systemPrompt']
+/** 注入的服务：工具注册表、系统提示（取清单段的位置）与活跃会话表（全局面板目录用）。 */
+export const inject = ['tools', 'systemPrompt', 'agents']
 
 /**
  * 插件入口：注册桥接工具，并把本地执行器挂到当前作用域。
@@ -47,10 +49,16 @@ export function apply(ctx, config = {}) {
   const resident = config.resident?.get === undefined
     ? config.resident ?? DEFAULT_RESIDENT
     : () => config.resident.get()
+  const orphanPolicy = config.orphanPolicy ?? 'strict'
+  const manifestOptions = {
+    signatures: config.manifest?.signatures ?? true,
+    summaryChars: config.manifest?.summaryChars ?? 0,
+  }
   const executor = new DeferExecutor({
     resident,
     bridges: [TOOL_DESCRIBE, TOOL_CALL],
-    orphanPolicy: config.orphanPolicy ?? 'strict',
+    orphanPolicy,
+    manifestOptions,
   })
   const pipeline = new ToolExecutionPipeline(ctx, {
     reject: (toolName, nested) => executor.reject(toolName, nested),
@@ -97,5 +105,24 @@ export function apply(ctx, config = {}) {
       checkSurface(tools)
       return executor.manifest(tools)
     },
+  })
+  // 面板的 host 半边（typert 远程服务）：CLI 与单测的 ctx 没有 inject/fiber，registerPanel 会跳过。
+  const settings = createSettings(ctx, { readResident: () => executor.patterns() })
+  registerPanel(ctx, {
+    // 面板按会话的 agent 作用域取工具：预设注册的 bash/read/ops_* 不在全局视角里；
+    // 带 when 条件的工具还得走一次 resolve 才能看到，未准入的列入 unavailable。
+    readTools: agent => agent === undefined
+      ? { tools: ctx.tools.definitions(), unavailable: [] }
+      : resolveAgentTools(ctx.tools, agent),
+    executor,
+    settings,
+    // 全局面板的配置：常驻名单（volatile，现读）、孤儿策略、清单选项 / 默认名单。
+    readConfig: () => ({
+      resident: [...executor.patterns()],
+      orphanPolicy,
+      defaultResident: [...DEFAULT_RESIDENT],
+      manifest: { ...manifestOptions },
+    }),
+    listAgents: () => typeof ctx.agents?.list === 'function' ? ctx.agents.list() : [],
   })
 }

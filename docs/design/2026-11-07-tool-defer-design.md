@@ -268,29 +268,51 @@ invalid arguments: "arguments" must be an object
 
 判据一句话：**字符串是模型的输入格式，对象是 pipeline 的入参格式，别把两者混在一层**。
 
-### 4.7 侧栏面板（客户端包，v1 范围）
+### 4.7 面板（左侧全局面板 + 会话页签）
 
-一个独立的客户端包（`dsh-tool-defer/client`），在右侧栏注册一个 tab：工具折叠面板。客户端包通过 `ctx.sidebarRightTabs.register({ id, kind, ... })` + `ctx.slots.register({ name: 'sidebar.right.pane.tab', key })` 接入（dsh-context 用的是同一套）。
+浏览器端 `src/client.js`（手写 `__ModuleLoader__` bundle，随包 `exports["./client"]` 发布）注册三个入口：
 
-第一版只做两件事，加调试可视化：
+- **左侧「全局面板」**（插件级配置）：`sidebar.panellist` 条目 + `main` 槽同 key 整页（id/key 都是 `dsh-tool-defer`，order 25），与插件市场同一套接入方式；点击后主栏打开「工具折叠」全局配置页。
+- **会话上方的标签页**（逐会话详情）：`conversation.view` list slot 注册 id=`dsh-tool-defer`、order 20、label「工具折叠」的视图，排在「对话 / 对话轨迹」之后；slot 是 session 作用域，props 自带 `sessionId`。这是对话视图的页签，不是右栏 tab。
 
-**（1）工具清单展示**
+Host 半边是 typert 远程服务 `toolDefer`：`snapshot(agentId)` / `setResident(agentId, patterns)` 走 gateway 的 agent lookup（agentId = sessionId）；`config()` / `setPatterns(patterns)` / `catalog()` 是全局的、不依赖会话（`catalog()` 合并全局视角与各活跃会话的准入工具，供左侧目录勾选）。写配置都经 settings.js 的 configEditor 路径。
 
-- 顶部现况条：`可见 138 · 常驻 12 · 折叠 126`，以及当前 manifest 的字符数估算。
-- 每行：工具名、一句用途、来源（MCP server / 插件名）、schema 字符数、当前状态（常驻/折叠）。
-- 支持搜索、按来源筛选、按 schema 大小排序。
+历史：v1 先做成右侧栏 tab（`sidebarRightTabs` + `sidebar.right.pane.tab`），那个 slot 自带 sessionId 但入口挂在右栏；后来改为左侧 `main` 页并从 `localStorage["dsh.sessions.current"]` 读当前会话。传不进 sessionId 时 gateway 的 agent lookup 拿到 undefined，快照退回全局视角（不含预设注册的 `ops_*` 等）——v1 面板看不到 `ops_*` 就是这个原因。现在左侧页不依赖会话；会话页签由 slot 注入 sessionId，不再读 localStorage。
 
-**（2）常驻开关（写全局配置）**
+**（1）左侧全局配置页**
 
-- 每行一个开关，切换后**写进 profile 的配置**（持久、可解释），不是只改当前会话。
-- 写入只改本插件的配置字段（`resident` / `pinned`），走设置通道由 Host 校验落盘；面板读回最新值，失败时回滚显示并提示。
-- 改动在**下一个模型步骤**生效；当前已发出的请求不受影响。
+- 全局常驻名单（chips）：每条模式可单独移除；「恢复默认」写回 `DEFAULT_RESIDENT`。**可选项直接列在页面上**，不靠输入框让用户自己记名字来搜。
+- **全局工具目录**（直接可勾选）：host 的 `catalog()` 把全局视角（`definitions()`）与每个活跃 Agent 的准入工具（`ctx.agents.list()` → `resolveAgentTools`）并集、同名合并为一份目录，标常驻/桥接/折叠、来源、schema 字符数、在几个会话可见；每行 checkbox 直接增/删精确工具名。目录保持展开（标题、筛选、来源分组可见），**按来源的分组默认折叠**（只显示组头与「整组常驻」），展开某组才渲染行；筛选时强制展开所有分组。这样下面的「其他设置」不用翻过 200+ 行就能看到。
+- 按来源分组，组头带「整组常驻」开关：`mcp:<server>` → `mcp__<server>__*`，`dsh-ops` → `ops_*`；开了以后覆盖该来源全部工具，行内变为「由通配模式命中」不可单点。支持搜索/来源筛选/按名字或 schema 大小排序。
+- `resident` 仍走 `setPatterns`（volatile，写后返回 config + catalog）；写入经 configEditor 校验落盘，下一个模型步骤生效。
+- **其他设置**（可操作）：
+  - `orphanPolicy` 分段开关 strict / lenient（`setOrphanPolicy`）；
+  - `manifest.signatures` checkbox（`setManifestOptions`）：清单行是否带参数签名；
+  - `manifest.summaryChars` 数字输入 + 保存（`setManifestOptions`）：描述首句截断长度，0 = 不截断。
+  - 这三项都是非 volatile 配置：写入走 `configEditor.edit`（`settings.setOrphanPolicy` / `setManifestOptions`），Loader 重新 apply 插件行；前端写成功后重新拉 `config`+`catalog`（旧实例的读回值可能是旧的）。
+  - 卡片是横向行布局：左侧标题 + 键名 pill + 说明，右侧控件（分段按钮 / role=switch 开关 / 数字输入 + 保存）；保存按钮在未改动或输入非法时禁用并置灰，Enter 触发保存（非法时显错）。
+  - 乐观更新：点击分段按钮 / 开关 / 保存后 UI 立即切换（CSS transition 0.15s），不等 `configEditor.edit` + Loader 重载；写成功后重拉 config + catalog 再清乐观态，失败回滚并显示错误。会话/目录里的常驻 checkbox 也用 pending 态先翻状态 chip。
+  - 界面措辞：不再叫「孤儿策略」，改为「折叠工具被直接调用时」（键名 `orphanPolicy` 保留），选项显示为「拒绝并指路 / 放行」，旁边一句随当前值解释含义。
+- 页面不再有「怎么用」卡片；顶部放一个「文档 ↗」链接（`docsPath` 由 host 按 `../README.md` 解析，存在才渲染），在 DSH 右侧文件查看器里用 `dsh-resource://file/absolute/<path>` 打开本地 README；打开失败时页面显示错误。
 
-**（3）给作者/调试用的可视化（同一面板内，不另做命令）**
+**（2）会话页签：数据面（现况条 + 字符账）**
 
-- 每行悬停说明"为什么是这个状态"：命中了哪条常驻模式，或未命中任何模式。
-- manifest 实时预览：改名单后立刻看到新的清单文本与体积，不用开会话。
-- 折叠掉但本轮不可见的工具（`when` 条件未通过）单独标注为"本步不可用"，避免误以为是插件 bug。
+- 顶部 tiles：`N 可见 · R 常驻 · B 桥接 · F 折叠 · 本会话调用（失败 E）`——桥接单列，不再混进“折叠”。
+- 字符账：工具面 = 常驻 schema + 桥接 schema + 清单（每步发给模型的工具相关字符）；全常驻基线 = Σ 全部准入工具 schema；省掉 = 基线 − 工具面。显示 `工具面 X 字符（≈Y tok/步）· 比全部常驻省 Z 字符（P%）`，附堆叠条（常驻 / 桥接 / 清单 / 折叠省掉）+ 图例。约 4 字符/token（与效能报告同口径）。
+- 每行：工具名 + 状态 chip（`常驻` / `常驻 · 由 ops_* 命中` / `桥接` / `折叠`）+ 调用次数 chip（`调用 N 次` / `调用 N · 失败 M`）、一句用途、签名、schema 字符数、`折叠可省 N 字符`（折叠该工具相对常驻的净省，含清单行与表头变化）、来源（`mcp:<server>` / `dsh-ops` / `dsh`）。
+- 支持搜索、按来源筛选、按折叠收益/调用次数排序、按来源分组（组头 `N 个 · X 字符 · 常驻 R`，**分组默认折叠**；筛选或只看调用过的时强制展开）、只看调用过的（开关按钮）；筛选时显示 `匹配 N 个 · 共 X 字符 · 常驻 R`。来源/排序的下拉框用自建 `Dropdown`（trigger + 悬浮 listbox，Esc/点外关闭，chevron 旋转过渡），替掉原生 `select` 在深浅主题下的不统一观感。
+- 工具集按会话的 **step 准入**计算：`ctx.tools.resolve({agent, modelSelection, signal})` 求值 `when` 条件后用 `toolSet.view(agent)` 取定义，用完 `dispose()`；`definitions(agent)`（含未过 `when` 的注册）与准入集的差集作为“本步不可用”，页底部折叠区列出。
+- 调用统计 `usage`：host 读 `agent.session.snapshotEvents()`；`tool/call`（+ `tool/result` 的 `message.isError`）计直呼，`tool/ptc-dispatch` 计经桥接代调的折叠工具（带 `isError`），按工具名汇总 `{calls, errors, lastAt}` 与 `totals`。
+
+**（3）会话页签：常驻开关（写全局配置）**
+
+- 每行一个开关，切换后写进 profile 的全局 `resident`（所有会话生效）；桥接工具与通配符命中的行不可点。写入经 configEditor 校验落盘、volatile 立即生效；面板读回最新值，失败时回滚显示并提示。改动在**下一个模型步骤**生效。
+
+**（4）调试可视化**
+
+- 每行悬停说明状态原因；勾选前悬停/聚焦看切换预览：`改为常驻/折叠后：清单 X 字符 · 每步工具面 Y 字符（±Z）`（host 用候选名单重算）；写入成功显示“已保存：… · 下一个模型步骤生效”。
+- manifest 实时预览；**桥接工具不进清单**（`DeferExecutor.manifest` 先滤掉 bridges；此前 tool_call / tool_describe 被算成 deferred，计数偏大 2）。
+- 样式用 DSH 设计 token（`--dsw-alias-*` / `--dsw-radius-*` / `--ds-font-family-code`，带兜底），与插件市场等内置页一致。
 
 不需要的：会话级临时开关、describe 后转常驻、解锁式，全部不在 v1。
 

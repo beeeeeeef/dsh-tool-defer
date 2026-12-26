@@ -56,6 +56,20 @@ describe('createSettings', () => {
     const settings = createSettings(fakeCtx({ editor, entry }), { readResident: () => [] })
     await expect(settings.setResident(['bash'])).rejects.toThrow(/higher layer/)
   })
+
+  it('setOrphanPolicy / setManifestOptions 也走 configEditor.edit，保留其它字段', async () => {
+    const calls = []
+    const editor = { edit: async (target, change) => { calls.push({ target, change }) } }
+    const settings = createSettings(fakeCtx({ editor, entry }), { readResident: () => ['bash'] })
+
+    await settings.setOrphanPolicy('lenient')
+    expect(calls[0].target).toBe(entry)
+    expect(calls[0].change({ resident: ['bash'] })).toEqual({ resident: ['bash'], orphanPolicy: 'lenient' })
+
+    await settings.setManifestOptions({ signatures: false })
+    expect(calls[1].change({ manifest: { summaryChars: 20 } })).toEqual({ manifest: { summaryChars: 20, signatures: false } })
+    expect(calls[1].change({})).toEqual({ manifest: { signatures: false } })
+  })
 })
 
 describe('snapshotTools', () => {

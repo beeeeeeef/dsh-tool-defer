@@ -40,6 +40,14 @@ describe('Config', () => {
     expect(() => Config({ orphanPolicy: 'loose' })).toThrow()
     expect(Config({ orphanPolicy: 'lenient' }).orphanPolicy).toBe('lenient')
   })
+
+  it('manifest 默认开启签名、不截断，并可部分配置', () => {
+    expect(Config({}).manifest).toEqual({ signatures: true, summaryChars: 0 })
+    expect(Config({ manifest: { signatures: false } }).manifest).toEqual({ signatures: false, summaryChars: 0 })
+    expect(Config({ manifest: { summaryChars: 40 } }).manifest).toEqual({ signatures: true, summaryChars: 40 })
+    expect(() => Config({ manifest: { summaryChars: -1 } })).toThrow()
+    expect(() => Config({ manifest: { signatures: 'yes' } })).toThrow()
+  })
 })
 
 describe('apply 与配置', () => {
