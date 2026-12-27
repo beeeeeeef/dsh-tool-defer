@@ -18,3 +18,16 @@ coverage/
 # 编辑器
 .vscode/
 .idea/
+
+# 本地分析与临时产物
+.tmp/
+.analysis/
+tools/bridge-errors.mjs
+tools/bridge-stats.mjs
+tools/capability.mjs
+tools/capability2.mjs
+tools/defer-errors.mjs
+tools/efficacy.mjs
+tools/retries.mjs
+tools/savings.mjs
+tools/toolsets.mjs

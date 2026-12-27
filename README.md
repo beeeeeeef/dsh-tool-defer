@@ -7,6 +7,8 @@
 > tool list and turns the rest into a one-line-per-tool manifest, so a deferred tool costs a name until
 > you actually need it.
 
+设计与实现细节见 [docs/design.md](docs/design.md)。
+
 ## 效果（本机实测）
 
 | | 装之前 | 装之后 |
@@ -56,19 +58,19 @@ profile 的 `package.json` 要两处记账，代码放进去，然后**完整退
 
 ```jsonc
 {
-  "dependencies": { "dsh-tool-defer": "file:E:/workspace/dsh-tool-defer" },
+  "dependencies": { "dsh-tool-defer": "file:/path/to/dsh-tool-defer" },
   "dsh": { "profile": { "bundles": [ /* …, */ "dsh-tool-defer" ] } }
 }
 ```
 
 ```bash
-cp -r src package.json cordis.patch.yml ~/.dsh/profiles/desktop/node_modules/dsh-tool-defer/
+cp -r src package.json cordis.patch.yml ~/.dsh/profiles/<profile>/node_modules/dsh-tool-defer/
 ```
 
 改完代码只需同步并重启：
 
 ```bash
-cp -r /e/workspace/dsh-tool-defer/src/. ~/.dsh/profiles/desktop/node_modules/dsh-tool-defer/src/
+cp -r src/. ~/.dsh/profiles/<profile>/node_modules/dsh-tool-defer/src/
 ```
 
 > DSH 插件是**服务端模块**，进程内 `import` 一次就进缓存。刷新页面、重开窗口都不会加载新代码，
@@ -79,7 +81,7 @@ cp -r /e/workspace/dsh-tool-defer/src/. ~/.dsh/profiles/desktop/node_modules/dsh
 1. 工具列表从上百个降到“常驻 + 2 个桥接”，系统提示里多出一段 `[tool-defer v1] …` 清单。
 2. 被折叠的工具**仍然注册着、仍然有权限**——折叠只省 token，不改变权限。真正的边界是审批、sandbox
    和工具自身的校验。
-3. **通过面板改常驻名单后**（左侧「工具折叠」是全局面板：全局常驻名单、全局工具目录、折叠工具被直接调用时的策略与 manifest 选项；会话上方的「工具折叠」页签：本会话准入工具、常驻/折叠状态、调用次数与 manifest 预览，见 `docs/design/2026-11-07-tool-defer-design.md` §4.7），你的 `~/.dsh/profiles/<profile>/cordis.patch.yml` 会多出一行：
+3. **通过面板改常驻名单后**（左侧「工具折叠」是全局面板：全局常驻名单、全局工具目录、折叠工具被直接调用时的策略与 manifest 选项；会话上方的「工具折叠」页签：本会话准入工具、常驻/折叠状态、调用次数与 manifest 预览；详见 [docs/design.md](docs/design.md) §4.7），你的 `~/.dsh/profiles/<profile>/cordis.patch.yml` 会多出一行：
 
    ```yaml
    - id: tool-defer
@@ -122,7 +124,6 @@ cp -r /e/workspace/dsh-tool-defer/src/. ~/.dsh/profiles/desktop/node_modules/dsh
 - **PTC 预设**：`run_code` 预设自带执行器，本插件不接管；桥接工具会作为程序绑定出现在它的 SDK 里。
 - **缓存**：工具列表整场恒定（常驻 + 2 个桥接），只有清单文本随工具集变化。装插件前后会话缓存命中率差
   < 2 个百分点视为无回归。
-- **打包**：仓库尚无 `repository` / `author` 字段，发布前补齐。
 
 ## 开发
 

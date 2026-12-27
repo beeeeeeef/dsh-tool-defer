@@ -20,6 +20,15 @@
         "LICENSE"
     ],
     "license": "MIT",
+    "repository": {
+        "type": "git",
+        "url": "https://github.com/beeeeeeef/dsh-tool-defer.git"
+    },
+    "homepage": "https://github.com/beeeeeeef/dsh-tool-defer#readme",
+    "bugs": {
+        "url": "https://github.com/beeeeeeef/dsh-tool-defer/issues"
+    },
+    "author": "beeeeeeef",
     "dsh": {
         "bundle": {
             "patch": "./cordis.patch.yml"
