@@ -46,7 +46,7 @@ DSH 每轮都会把所有可见工具的完整 schema 发给模型。接入 MCP�
 
 ## 安装
 
-要求：DSH `>=0.2.2-rc.1 <0.3.0`（见 `peerDependencies`）。插件是一个 npm 包，同时也是 DSH 的 bundle：包里的 `cordis.patch.yml` 会**禁用原生执行器**并**插入自己**（一个作用域只能有一个执行器，所以必须成对）。
+要求：DSH 的 0.2.2-rc 系列或 0.3.0-rc 系列（见 `peerDependencies`：`>=0.2.2-rc.1 <0.3.0 || >=0.3.0-rc.1 <0.4.0`）。插件是一个 npm 包，同时也是 DSH 的 bundle：包里的 `cordis.patch.yml` 会**禁用原生执行器**并**插入自己**（一个作用域只能有一个执行器，所以必须成对）。
 
 ```bash
 dsh plugin --profile <profile> add dsh-tool-defer
@@ -148,7 +148,7 @@ cp -r src/. ~/.dsh/profiles/<profile>/node_modules/dsh-tool-defer/src/
 - **轨迹面板**：桥接代调在聊天里显示为嵌套子行（写 `tool/ptc-dispatch-start` / `tool/ptc-dispatch`）；真工具不单独产生 `tool/call` / `tool/result` 事件。
 - **PTC 预设**：`run_code` 预设自带执行器，本插件不接管；`tool_describe` / `tool_call` 是全局工具，会作为程序绑定出现在它的 SDK 里。
 - **缓存**：工具列表在会话内恒定（常驻 + 2 个桥接），只有清单文本随工具集变化。
-- **验证环境**：目前只在 Windows + desktop profile、DSH 0.2.2-rc.x 上实测。
+- **验证环境**：目前只在 Windows + desktop profile 上真实运行验证过（DSH 0.2.2-rc.3）；单测在 0.2.2-rc.1、0.2.2-rc.5、0.3.0-rc.5 下均通过。
 - **全局工具目录**：来自其他会话的部分取自已加载的活跃会话（`ctx.agents.list()`）；没有活跃会话时目录只包含全局视角，预设作用域的工具（如 `ops_*`）会暂时不出现。
 
 ## 开发

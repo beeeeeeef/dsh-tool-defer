@@ -151,6 +151,8 @@ export class DeferExecutor {
     if (this.#bridges.includes(name)) return undefined
     if (matchesResident(name, this.patterns())) return undefined
     const signature = parameterSignature(this.#definitions.get(name)?.parameters)
-    return new ToolNotFoundError(name, advice(name, signature))
+    // DSH 0.2 的 ToolNotFoundError 第二个参数是字符串，0.3 起是“可直接调用的工具名数组”（会 join）。
+    // 传单元素数组在两边都成立：0.2 的模板字面量会把数组拼成同一段文案，0.3 的 join 也得到它。
+    return new ToolNotFoundError(name, [advice(name, signature)])
   }
 }

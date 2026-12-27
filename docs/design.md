@@ -214,7 +214,7 @@ session.append('tool/ptc-dispatch',       { …同上, isError, content, error?,
 
 - **代码变更必须重启进程**：DSH 插件是服务端 ESM 模块，`import` 一次就进缓存；刷新页面/重开窗口不会加载新代码。配置（`cordis.patch.yml` 的 `resident` 等 volatile 字段）可以热生效。
 - 启动期防御：`apply()` 在没有执行器缝或执行器被抢占时只打 warning 并静默退出（DSH 启动全有或全无，抛错会拖垮应用）；这两种情况都不会注册半成品。
-- 版本门禁靠 `peerDependencies`（`>=0.2.2-rc.1 <0.3.0`）；不满足时 DSH 会跳过该 bundle，装完先确认系统提示里有没有 `[tool-defer v1]`。
+- 版本门禁靠 `peerDependencies`（0.2.2-rc.x / 0.3.0-rc.x，见 package.json）；不满足时 DSH 会跳过该 bundle，装完先确认系统提示里有没有 `[tool-defer v1]`。
 
 回滚：从 profile 的 `bundles` 移除 `dsh-tool-defer`（并删掉 `node_modules/dsh-tool-defer`），native 行恢复 `disabled: false`，结束进程重启。插件没有自己的持久化状态；用户 patch 里若有 `tool-defer` 行一并删掉即可。
 

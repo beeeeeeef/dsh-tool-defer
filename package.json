@@ -43,8 +43,8 @@
         }
     },
     "peerDependencies": {
-        "@deepseek-ai/dsh-llm": ">=0.2.2-rc.1 <0.3.0",
-        "@deepseek-ai/dsh-tools": ">=0.2.2-rc.1 <0.3.0"
+        "@deepseek-ai/dsh-llm": ">=0.2.2-rc.1 <0.3.0 || >=0.3.0-rc.1 <0.4.0",
+        "@deepseek-ai/dsh-tools": ">=0.2.2-rc.1 <0.3.0 || >=0.3.0-rc.1 <0.4.0"
     },
     "scripts": {
         "test": "vitest run"
