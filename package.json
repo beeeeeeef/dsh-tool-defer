@@ -15,6 +15,7 @@
     },
     "files": [
         "src/",
+        "docs/",
         "cordis.patch.yml",
         "README.md",
         "LICENSE"
@@ -60,6 +61,5 @@
         "tools",
         "context-window",
         "progressive-disclosure"
-    ],
-    "author": "dsh-tool-defer contributors"
+    ]
 }
