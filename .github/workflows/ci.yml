@@ -10,7 +10,19 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  lockfile:
+    name: npm ci (locked DSH)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npm test
+
+  compat:
     name: node ${{ matrix.node }} · dsh ${{ matrix.dsh }}
     runs-on: ubuntu-latest
     # 0.4.0-rc.1 是 next 标签的预发布版本，只做预警，不卡主分支
@@ -25,11 +37,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
-          cache: npm
-      - run: npm ci
-      - name: Use DSH ${{ matrix.dsh }}
-        run: >-
-          npm install --no-save --no-audit --no-fund --ignore-scripts
-          @deepseek-ai/dsh-tools@${{ matrix.dsh }}
-          @deepseek-ai/dsh-llm@${{ matrix.dsh }}
+      - name: Install DSH ${{ matrix.dsh }}
+        # 不读 lockfile：每个矩阵版本在干净的 node_modules 上重新解析
+        run: |
+          rm -f package-lock.json
+          npm install --no-audit --no-fund --ignore-scripts \
+            vitest@^3.2.4 \
+            @deepseek-ai/dsh-tools@${{ matrix.dsh }} \
+            @deepseek-ai/dsh-llm@${{ matrix.dsh }}
       - run: npm test
