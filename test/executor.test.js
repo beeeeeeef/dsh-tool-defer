@@ -1,11 +1,18 @@
 import { describe, it, expect } from 'vitest'
+import { defineTool } from '@deepseek-ai/dsh-tools'
 import { DeferExecutor } from '../src/executor.js'
 
-/** 造一个够 describe / projectToolSchema 用的工具定义。 */
+/** 造一个够过滤 / 清单用的工具定义（这里不走 ToolEntries.register 的校验，只经 include 进来源）。 */
 const tool = (name, description = '') => ({
   name,
   description,
-  parameters: { type: 'object', properties: {} },
+  parameters: { type: 'object', additionalProperties: false, properties: {} },
+})
+
+/** 把一组工具包成 `ctx.tools.setRoot` 会交进来的那种 {get, getAll} 来源。 */
+const sourceFrom = tools => ({
+  get: name => tools.find(item => item.name === name),
+  getAll: () => tools,
 })
 
 const RESIDENT = ['bash', 'read', 'ops_*']
@@ -21,112 +28,109 @@ const TOOLS = [
   tool('tool_call', '代调用'),
 ]
 
-const make = (overrides = {}) => new DeferExecutor({ resident: RESIDENT, bridges: BRIDGES, ...overrides })
+const make = (overrides = {}, tools = TOOLS) => {
+  const executor = new DeferExecutor({ resident: RESIDENT, bridges: BRIDGES, ...overrides })
+  const dispose = executor.include(sourceFrom(tools))
+  return Object.assign(executor, { dispose })
+}
 
-describe('DeferExecutor.describe', () => {
-  it('只发常驻和桥接，且常驻在前、桥接在后，各自按名字排序', () => {
-    const { schemas } = make().describe(TOOLS)
-    expect(schemas.map(s => s.name)).toEqual([
+describe('DeferExecutor.get / getAll（模型声明过滤 vs 原生查表契约）', () => {
+  it('getAll 只列常驻和桥接，且常驻在前、桥接在后，各自按名字排序', () => {
+    expect(make().getAll().map(s => s.name)).toEqual([
       'bash', 'ops_grep', 'read',
       'tool_call', 'tool_describe',
     ])
   })
 
-  it('被折叠的工具不出现在 schemas 里', () => {
-    const { schemas } = make().describe(TOOLS)
-    expect(schemas.map(s => s.name)).not.toContain('mcp__github__issue_write')
+  it('被折叠的工具不出现在 getAll 里', () => {
+    expect(make().getAll().map(s => s.name)).not.toContain('mcp__github__issue_write')
   })
 
-  it('knownNames 含全部工具名，包括被折叠的，且已排序', () => {
-    const { knownNames } = make().describe(TOOLS)
-    expect(knownNames).toEqual([
-      'bash', 'mcp__github__issue_write', 'ops_grep', 'read', 'tool_call', 'tool_describe',
-    ])
+  it('get 不按名单过滤：折叠工具也返回完整注册项（与原生根注册表同契约）', () => {
+    const executor = make()
+    expect(executor.get('bash').name).toBe('bash')
+    expect(executor.get('ops_grep').name).toBe('ops_grep')
+    expect(executor.get('tool_call').name).toBe('tool_call')
+    expect(executor.get('mcp__github__issue_write')).toBe(TOOLS[1])
+    expect(executor.get('mcp__github__issue_write')).toBe(executor.lookup('mcp__github__issue_write'))
+    expect(executor.offered('mcp__github__issue_write')).toBe(false)
+    expect(executor.offered('bash')).toBe(true)
   })
 
-  it('schema 只保留模型该看的三个字段，不带 execute / output 等回调', () => {
-    const withCallbacks = { ...tool('bash', 'shell'), execute: async () => ({}), output: { schema: {} } }
-    const { schemas } = make().describe([withCallbacks])
-    expect(Object.keys(schemas[0]).sort()).toEqual(['description', 'name', 'parameters'])
-  })
-
-  it('不修改传进来的工具数组', () => {
+  it('getAll 不修改来源里的工具数组', () => {
     const before = TOOLS.map(t => t.name)
-    make().describe(TOOLS)
+    make().getAll()
     expect(TOOLS.map(t => t.name)).toEqual(before)
+    expect(TOOLS[0]).toBe(TOOLS[0])
   })
 
   it('常驻名单为空时只剩桥接工具', () => {
-    const { schemas } = make({ resident: [] }).describe(TOOLS)
-    expect(schemas.map(s => s.name)).toEqual(['tool_call', 'tool_describe'])
+    expect(make({ resident: [] }).getAll().map(s => s.name)).toEqual(['tool_call', 'tool_describe'])
   })
 
   it('桥接工具没有注册时不会被凭空发出去', () => {
-    const { schemas, knownNames } = make().describe([tool('bash', 'shell')])
-    expect(schemas.map(s => s.name)).toEqual(['bash'])
-    expect(knownNames).toEqual(['bash'])
+    const executor = make({}, [tool('bash', 'shell')])
+    expect(executor.getAll().map(s => s.name)).toEqual(['bash'])
+  })
+
+  it('scope 原样传给来源：按作用域可见的工具集过滤', () => {
+    const seen = []
+    const all = [tool('bash'), tool('secret')]
+    const executor = new DeferExecutor({ resident: ['bash'], bridges: [] })
+    executor.include({
+      get: (name, scope) => all.find(t => t.name === name && (scope === 'agent-a' || scope === undefined)),
+      getAll: (scope) => { seen.push(scope); return all },
+    })
+    expect(executor.getAll('agent-a').map(t => t.name)).toEqual(['bash'])
+    expect(seen).toContain('agent-a')
   })
 })
 
-describe('DeferExecutor.reject', () => {
-  it('嵌套调用（parent 存在）一律放行', () => {
-    expect(make().reject('mcp__github__issue_write', true)).toBeUndefined()
+describe('DeferExecutor.lookup / allTools（未过滤视图）', () => {
+  it('lookup 能查到被折叠的工具', () => {
+    expect(make().lookup('mcp__github__issue_write')?.name).toBe('mcp__github__issue_write')
   })
 
-  it('桥接工具自己不被拒绝', () => {
-    expect(make().reject('tool_describe', false)).toBeUndefined()
-    expect(make().reject('tool_call', false)).toBeUndefined()
+  it('allTools 列全部可见工具，包括折叠与桥接', () => {
+    expect(make().allTools().map(t => t.name).sort()).toEqual([...TOOLS.map(t => t.name)].sort())
   })
 
-  it('常驻工具的直接调用放行', () => {
-    expect(make().reject('bash', false)).toBeUndefined()
-    expect(make().reject('ops_grep', false)).toBeUndefined()
+  it('lookup 查不到不存在的名字', () => {
+    expect(make().lookup('nope')).toBeUndefined()
+  })
+})
+
+describe('DeferExecutor 作为 ToolRegistry 的 register / include', () => {
+  it('include 是活的：来源后来新增的工具下一次查询可见，dispose 后消失', () => {
+    const tools = [tool('bash')]
+    const executor = new DeferExecutor({ resident: ['bash', 'later'], bridges: [] })
+    const dispose = executor.include(sourceFrom(tools))
+    expect(executor.getAll().map(t => t.name)).toEqual(['bash'])
+    tools.push(tool('later'))
+    expect(executor.getAll().map(t => t.name)).toEqual(['bash', 'later'])
+    dispose()
+    expect(executor.getAll()).toEqual([])
   })
 
-  it('被折叠工具的直接调用被拒绝，错误码是 UNKNOWN_TOOL', () => {
-    const error = make().reject('mcp__github__issue_write', false)
-    expect(error).toBeInstanceOf(Error)
-    expect(error.code).toBe('UNKNOWN_TOOL')
-  })
-
-  it('错误文案同时给出两条路：先 describe，或已经取过就直接 call', () => {
-    const error = make().reject('mcp__github__issue_write', false)
-    expect(error.message).toContain('mcp__github__issue_write')
-    expect(error.message).toContain('tool_describe')
-    expect(error.message).toContain('tool_call')
-  })
-
-  it('describe 过的工具，拒绝文案带上参数签名（必填在前、可选带 ?）', () => {
-    const executor = make()
-    executor.describe([{
-      name: 'web_search',
-      description: '查网页',
-      parameters: {
-        type: 'object',
-        properties: { queries: { type: 'array' }, limit: { type: 'number' } },
-        required: ['queries'],
+  it('register 能注册工具：get 原样返回，getAll 仍按常驻名单过滤，反注册后消失', () => {
+    const echo = defineTool({
+      name: 'echo',
+      description: 'echo',
+      parameters: {},
+      output: {
+        schema: { type: 'object', additionalProperties: false, properties: {} },
+        render: () => [],
       },
-    }])
-    expect(executor.reject('web_search', false).message).toContain('Parameters: (queries, limit?)')
-  })
-
-  it('宽松模式下一律放行', () => {
-    const executor = make({ orphanPolicy: 'lenient' })
-    expect(executor.reject('mcp__github__issue_write', false)).toBeUndefined()
-  })
-
-  it('是纯函数：连续调用结果一致，不因调用次数而变', () => {
-    const executor = make()
-    const first = executor.reject('mcp__github__issue_write', false)
-    const second = executor.reject('mcp__github__issue_write', false)
-    expect(first?.message).toBe(second?.message)
-    expect(executor.reject('bash', false)).toBeUndefined()
-  })
-})
-
-describe('DeferExecutor.execute', () => {
-  it('没有接上 pipeline 时给出明确错误，而不是静默什么都不做', () => {
-    expect(() => make().execute({ calls: [] })).toThrow(/pipeline/i)
+      execute: async () => ({}),
+    })
+    const executor = new DeferExecutor({ resident: [], bridges: [] })
+    const dispose = executor.register(echo)
+    expect(executor.get('echo')).toBe(echo)
+    expect(executor.getAll()).toEqual([])
+    expect(executor.lookup('echo')).toBe(echo)
+    expect(executor.allTools().map(t => t.name)).toEqual(['echo'])
+    dispose()
+    expect(executor.lookup('echo')).toBeUndefined()
   })
 })
 

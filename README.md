@@ -23,17 +23,17 @@ DSH 每轮都会把所有可见工具的完整 schema 发给模型。接入 MCP�
 | 系统提示里的清单 | — | 145 行、约 12,000 字符 |
 | 工具定义体积 | 100% | **11.2%** |
 
-数字来自会话日志的 `request/header.tools`，可用 `tools/preview.mjs` 复算。“装之后”是 2026-12-23 在 desktop profile 上实测（12 个常驻工具，其中 ACP 只留 `compress`，另加 2 个桥接工具）；实际数量取决于你的工具集。
+数字来自会话日志的 `request/header.tools`，可用 `tools/preview.mjs` 复算。“装之后”是 2026-12-23 在 desktop profile（当时的 DSH 0.2.2-rc.3、0.1.0 版插件）上实测（12 个常驻工具，其中 ACP 只留 `compress`，另加 2 个桥接工具）；0.4 版沿用同一机制，实际数量取决于你的工具集。
 
 ## 工作原理
 
-三件事，都在 `ToolExecutor` 这一层：
+三件事，都在 DSH 0.4 的「根工具注册表」（`ToolRegistry` / `ctx.tools.setRoot()`）这一层：
 
-1. **`describe()`**：只发常驻工具的 schema，加上两个桥接工具。被折叠的工具只出现在清单里；清单行在名字后附**参数签名**（必填在前、可选带 `?`，最多列 8 个，如 `- web_search(queries, count?) — …`），模型不取 schema 也能拼出参数名正确的 `tool_call`。
-2. **`reject()`**：模型直接调用被折叠的工具时拦下（在审批与执行之前），错误里指路“先 `tool_describe`”，并带上该工具的参数签名。
-3. **桥接**：`tool_describe(names)` 取参数，`tool_call(name, arguments)` 代调。代调走完整的
-   `ToolExecutionPipeline`，审批、guard、`tools/post-execute`、日志全部照常命中；嵌套调用写成
-   `tool/ptc-dispatch-start` / `tool/ptc-dispatch`，聊天界面会把它渲染成子行。
+1. **`get()` / `getAll()`**：本插件就是根注册表。`getAll()` 只列**常驻工具 + 两个桥接工具**——`ToolStep.capture()` 抓到的「本步声明」里也只有这些，被折叠的工具只出现在系统提示的清单里，清单行在名字后附**参数签名**（必填在前、可选带 `?`，最多列 8 个，如 `- web_search(queries, count?) — …`），模型不取 schema 也能拼出参数名正确的 `tool_call`。而 `get(name, scope)` 与原生根注册表同契约：**不按常驻名单过滤**，返回作用域内解析到的完整注册项（同一个定义对象）。
+2. **未声明直调**：DSH 0.4 只执行本步声明过的条目。模型直接调用被折叠的工具时，本插件抢在其它 `tools/pre-execute` 策略之前返回 `UNKNOWN_TOOL`，报错里指路 `tool_describe([...])` → `tool_call(...)`。
+3. **桥接**：`tool_describe(names)` 读完整参数（`executor.lookup()`，不经根过滤）；`tool_call(name, arguments)` 用一条独立的 `ToolExecutionPipeline` 代调（与 PTC 绑定调用同一套 prepare → dispatch → complete），审批、guard、`tools/post-execute`、执行包装照常命中。嵌套调用写成 `tool/ptc-dispatch-start` / `tool/ptc-dispatch`，聊天界面会把它渲染成子行。
+
+> **和其它插件的关系**：不少插件会通过 `ctx.tools.get(name)` 检查自己注册的工具是否到位（`billion-context` 的 `toolsAreReady()` 要求它注册的每个工具 `get()` 都非 `undefined`；`dsh-mcp-connector` 的 smart-mode、`dsh-agent-plugins-market` 的子代理目录还用 `get(name) === 原定义` 比身份）。这就是 `get()` 不能过滤的原因：过滤会让它们误判「注册失败」并降级——bili 会因此停发会话身份头、退回匿名会话，上下文压缩失效。`getAll()` 仍是模型声明面（只有常驻 + 桥接）；如果你的工作流依赖某个插件在运行期用 `ctx.tools.getAll()` 枚举自己/全部工具，把相关工具加入常驻名单。
 
 模型每轮看到的东西：
 
@@ -46,7 +46,9 @@ DSH 每轮都会把所有可见工具的完整 schema 发给模型。接入 MCP�
 
 ## 安装
 
-要求：DSH 的 0.2.2-rc 系列或 0.3.0-rc 系列（见 `peerDependencies`：`>=0.2.2-rc.1 <0.3.0 || >=0.3.0-rc.1 <0.4.0`）。插件是一个 npm 包，同时也是 DSH 的 bundle：包里的 `cordis.patch.yml` 会**禁用原生执行器**并**插入自己**（一个作用域只能有一个执行器，所以必须成对）。
+要求：**DSH 0.4 的 rc 系列**（见 `peerDependencies`：`>=0.4.0-rc.1 <0.5.0`）。DSH 0.2.3-alpha.2 起工具执行层改成了「根注册表」（`setExecutor` → `setRoot`），0.2.2 及旧版 0.3 的 API 对不上，只有 **0.1.0** 还停留在那条旧线上（`>=0.2.2-rc.1 <0.3.0`）。0.2.0 起本插件只面向 0.4。
+
+插件是一个 npm 包，同时也是 DSH 的 bundle：包里的 `cordis.patch.yml` 会**禁用 `tool-registry-native`** 并**插入自己**（一个作用域只能有一个根注册表，所以必须成对）。
 
 ```bash
 dsh plugin --profile <profile> add dsh-tool-defer
@@ -102,7 +104,7 @@ cp -r src/. ~/.dsh/profiles/<profile>/node_modules/dsh-tool-defer/src/
 
 如果要更细的通配（例如 `myplugin_*`），可以直接在 profile 的 `cordis.patch.yml` 的 `config.resident` 里写模式（见下文「配置」）。
 
-> 折叠只省 token，不改变权限：被折叠的工具仍注册在工具表里，审批、sandbox、guard 照常生效。`orphanPolicy: strict` 只拦截“没走桥接就直接调折叠工具”的调用，并指路先 `tool_describe`。
+> 折叠只省 token，不改变权限：被折叠的工具仍注册在工具表里，其它插件用 `ctx.tools.get()` 仍能查到它的定义，审批、sandbox、guard 照常生效。DSH 0.4 只允许模型调用本步声明过的工具，所以“没走桥接就直接调折叠工具”的调用会被本插件在 `tools/pre-execute` 拦下（`UNKNOWN_TOOL`，并指路 `tool_describe` → `tool_call`）。
 
 ## 配置
 
@@ -120,11 +122,11 @@ cp -r src/. ~/.dsh/profiles/<profile>/node_modules/dsh-tool-defer/src/
 | 字段 | 默认值 | 含义 |
 |---|---|---|
 | `resident` | 见上 | 常驻工具名，支持 `*` 通配（`*` 匹配任意长度字符，其余按字面量；大小写敏感）。`volatile`：改完不重启插件，下一轮生效 |
-| `orphanPolicy` | `strict` | `strict`：直接调被折叠工具 → 拒绝并指路 `tool_describe`；`lenient`：放行，交给工具自己校验 |
+| `orphanPolicy` | `strict` | **兼容保留字段**（DSH 0.4 固定按 `strict` 处理）：框架只执行本步声明过的工具，`lenient` 的“放行”做不到；配成 `lenient` 时启动日志会警告一次 |
 | `manifest.signatures` | `true` | 清单行是否带 `(参数名, 可选?)` 签名；关掉每行只留名字与用途 |
 | `manifest.summaryChars` | `0` | 清单里描述首句的截断长度；0 = 不截断，超出以 `…` 结尾 |
 
-后三项不是 volatile：在面板里改完会经 `configEditor` 写盘并让插件行重新 `apply`（下一轮生效）。
+后两项不是 volatile：在面板里改完会经 `configEditor` 写盘并让插件行重新 `apply`（下一轮生效）。
 
 匹配不上的名字只是不生效，不报错——换一台机器、换一套插件时名单里有冗余项是正常的。
 
@@ -135,26 +137,27 @@ cp -r src/. ~/.dsh/profiles/<profile>/node_modules/dsh-tool-defer/src/
 - **左侧「工具折叠」（全局面板）**
   - 全局常驻名单（chips，可单条移除 / 恢复默认）；
   - 全局工具目录：合并全局视角与当前活跃会话可见的工具，标常驻/桥接/折叠、来源、schema 字符数、在几个会话可见；按来源分组（默认折叠），支持逐行勾选、整组常驻、搜索与筛选；
-  - 其他设置：`orphanPolicy`（界面显示为「折叠工具被直接调用时」：拒绝并指路 / 放行）、`manifest.signatures` 开关、`manifest.summaryChars` 输入；
+  - 其他设置：`manifest.signatures` 开关、`manifest.summaryChars` 输入（`orphanPolicy` 只剩固定说明：DSH 0.4 始终按 strict 处理）；
   - 「文档 ↗」：在 DSH 右侧文件查看器里打开包内 README。
 - **会话上方的「工具折叠」页签**
   - 顶部 tiles：可见 / 常驻 / 桥接 / 折叠 / 本会话调用；字符账（工具面字符、全常驻基线、省下比例）与堆叠条；
   - 逐行：状态 chip、调用次数与失败数（来自会话事件 `tool/call` + `tool/result` 与 `tool/ptc-dispatch`）、schema 字符数、折叠可省字符；
   - 搜索 / 来源筛选 / 按折叠收益或调用次数排序 / 按来源分组（默认折叠）/ 只看调用过的；悬停可预览切换后的清单与工具面变化；
-  - 底部：「本步不可用」工具列表（`when` 条件未通过）与 manifest 预览。
+  - 底部：manifest 预览。
 
 ## 已知限制
 
 - **轨迹面板**：桥接代调在聊天里显示为嵌套子行（写 `tool/ptc-dispatch-start` / `tool/ptc-dispatch`）；真工具不单独产生 `tool/call` / `tool/result` 事件。
 - **PTC 预设**：`run_code` 预设自带执行器，本插件不接管；`tool_describe` / `tool_call` 是全局工具，会作为程序绑定出现在它的 SDK 里。
 - **缓存**：工具列表在会话内恒定（常驻 + 2 个桥接），只有清单文本随工具集变化。
-- **验证环境**：目前只在 Windows + desktop profile 上真实运行验证过（DSH 0.2.2-rc.3）；单测在 0.2.2-rc.1、0.2.2-rc.5、0.3.0-rc.5 下均通过。
+- **验证环境**：`npm test` 在 `@deepseek-ai/dsh-tools@0.4.0-rc.1` 上运行，其中 11 条集成测试驱动真实的 Cordis `ToolsService`（根注册表声明过滤、`ToolStep.capture` 声明、未声明直调被拒且排在其它策略前、`tool_call` 经完整 pipeline 运行、审批策略生效、`ctx.tools.get()` 对折叠工具与运行期动态注册的工具仍返回原定义对象并保持身份）。0.2.2-rc 系列与 0.3.0-rc 系列请用旧版 0.1.0。
+- **`lenient` 不再可用**：DSH 0.4 的 `ToolStep` 只声明并准入根注册表列出的条目，未声明工具无法“放行直调”。
 - **全局工具目录**：来自其他会话的部分取自已加载的活跃会话（`ctx.agents.list()`）；没有活跃会话时目录只包含全局视角，预设作用域的工具（如 `ops_*`）会暂时不出现。
 
 ## 开发
 
 ```bash
-npm test                 # 108 条单测
+npm test                 # 113 条测试（含 11 条驱动真实 DSH 0.4 ToolsService 的集成测试）
 node tools/preview.mjs   # 用真实会话日志渲染清单，看体积
 ```
 

@@ -171,30 +171,6 @@ export function sourceOf(name) {
 }
 
 /**
- * 取一个 agent 当前步骤准入的工具定义，以及本步没拿到准入的工具名。
- * `view(agent).visible` 是全部注册（含 `when` 条件未求值的）；`resolve` 对条件求值后
- * 的 toolSet 才是本步会交给执行器的集合，用完即释放。两者差集就是“本步不可用”。
- * @param {{ resolve: (context: object) => Promise<{ view: (scope: object) => Map<string, object>, dispose: () => void }>, definitions?: (scope: object) => readonly object[] }} tools 工具注册表。
- * @param {object} agent 会话对应的 Agent。
- * @param {AbortSignal} [signal] 取消信号；默认 10 秒超时。
- * @returns {Promise<{ tools: readonly object[], unavailable: readonly string[] }>} 准入工具定义与不可用工具名。
- */
-export async function resolveAgentTools(tools, agent, signal = AbortSignal.timeout(10_000)) {
-  const toolSet = await tools.resolve({ agent, modelSelection: agent?.model?.current?.(), signal })
-  let admitted
-  try {
-    admitted = [...toolSet.view(agent).values()]
-  } finally {
-    toolSet.dispose()
-  }
-  const known = new Set(admitted.map(tool => tool.name))
-  const unavailable = typeof tools.definitions === 'function'
-    ? tools.definitions(agent).filter(tool => !known.has(tool.name)).map(tool => tool.name)
-    : []
-  return { tools: admitted, unavailable }
-}
-
-/**
  * 汇总一个工具集在模型每步里的字符账：工具面 = 常驻 schema + 桥接 schema + 清单。
  * “全常驻”基线是全部工具的 schema；“省掉”是二者之差（折叠工具的 schema 减去清单里它的行）。
  * @param {readonly object[]} rows collectSnapshot 的行（含 schemaChars / resident / bridge）。

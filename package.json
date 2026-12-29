@@ -1,6 +1,6 @@
 {
     "name": "dsh-tool-defer",
-    "version": "0.1.0",
+    "version": "0.2.1",
     "description": "Progressive tool disclosure for DeepSeek Harness: send resident tool schemas only, list the rest, fetch on demand.",
     "type": "module",
     "main": "src/index.js",
@@ -44,8 +44,8 @@
         }
     },
     "peerDependencies": {
-        "@deepseek-ai/dsh-llm": ">=0.2.2-rc.1 <0.3.0 || >=0.3.0-rc.1 <0.4.0",
-        "@deepseek-ai/dsh-tools": ">=0.2.2-rc.1 <0.3.0 || >=0.3.0-rc.1 <0.4.0"
+        "@deepseek-ai/dsh-llm": ">=0.4.0-rc.1 <0.5.0",
+        "@deepseek-ai/dsh-tools": ">=0.4.0-rc.1 <0.5.0"
     },
     "scripts": {
         "test": "vitest run"

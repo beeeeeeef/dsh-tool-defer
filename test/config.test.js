@@ -2,21 +2,29 @@ import { describe, it, expect } from 'vitest'
 import { Config, DEFAULT_RESIDENT } from '../src/config.js'
 import { apply } from '../src/index.js'
 
-const fakeCtx = () => {
+const tool = (name, description = '') => ({ name, description, parameters: {} })
+
+const fakeCtx = (visible = []) => {
   const register = []
-  const setExecutor = []
+  const setRoot = []
   const section = []
   return {
     register,
-    setExecutor,
+    setRoot,
     section,
     ctx: {
+      on: () => () => {},
       systemPrompt: { getSectionOrder: () => 5000, section: (...args) => section.push(...args) },
       tools: {
         register: tool => register.push(tool),
-        setExecutor: executor => setExecutor.push(executor),
-        get: () => undefined,
-        definitions: () => [],
+        setRoot: registry => {
+          setRoot.push(registry)
+          registry.include({
+            get: n => visible.find(item => item.name === n),
+            getAll: () => visible,
+          })
+          return () => {}
+        },
       },
     },
   }
@@ -52,18 +60,25 @@ describe('Config', () => {
 
 describe('apply 与配置', () => {
   it('volatile resident 被当成取值函数：名单改了立刻生效', () => {
-    const { ctx, setExecutor } = fakeCtx()
-    apply(ctx, Config({ resident: ['bash'] }))
-    const executor = setExecutor[0]
-    expect(executor.reject('bash', false)).toBeUndefined()
-    expect(executor.reject('ops_bash', false)?.code).toBe('UNKNOWN_TOOL')
+    let patterns = ['bash']
+    const { ctx, setRoot } = fakeCtx([tool('bash'), tool('ops_bash')])
+    apply(ctx, { resident: { get: () => patterns } })
+    const executor = setRoot[0]
+    expect(executor.offered('bash')).toBe(true)
+    expect(executor.offered('ops_bash')).toBe(false)
+    expect(executor.get('ops_bash')).toBeDefined()
+    patterns = ['ops_bash']
+    expect(executor.offered('ops_bash')).toBe(true)
+    expect(executor.offered('bash')).toBe(false)
+    expect(executor.getAll().map(t => t.name)).toEqual(['ops_bash'])
   })
 
   it('没有 config 时退回默认名单', () => {
-    const { ctx, setExecutor } = fakeCtx()
+    const { ctx, setRoot } = fakeCtx([tool('ops_bash'), tool('mcp__github__issue_read')])
     apply(ctx)
-    const executor = setExecutor[0]
-    expect(executor.reject('ops_bash', false)).toBeUndefined()
-    expect(executor.reject('mcp__github__issue_read', false)?.code).toBe('UNKNOWN_TOOL')
+    const executor = setRoot[0]
+    expect(executor.offered('ops_bash')).toBe(true)
+    expect(executor.offered('mcp__github__issue_read')).toBe(false)
+    expect(executor.getAll().map(t => t.name)).not.toContain('mcp__github__issue_read')
   })
 })

@@ -873,15 +873,6 @@ window.__ModuleLoader__.load({
           }
         }, [saving, refresh])
 
-        const changeOrphanPolicy = (value) => {
-          if (config === null || orphanPolicy === value) return
-          void writeSetting(
-            () => api.setOrphanPolicy(value),
-            `已保存 orphanPolicy = ${value} · 插件重新 apply，下一个模型步骤生效`,
-            { orphanPolicy: value },
-          )
-        }
-
         const toggleSignatures = (checked) => {
           if (config === null) return
           void writeSetting(
@@ -1088,29 +1079,11 @@ window.__ModuleLoader__.load({
                     h('code', { style: S.settingKey }, 'orphanPolicy'),
                   ),
                   h('p', { style: S.hint },
-                    orphanPolicy === 'lenient'
-                      ? 'lenient：这种直接调用会放行，交给工具自己的参数校验（模型没拿到 schema，通常仍会报错）。'
-                      : 'strict：模型没先 tool_describe 就直接调折叠工具 → 拦下，并在报错里指路先 tool_describe、再 tool_call。'),
+                    'DSH 0.4 起模型只能调用本步声明过的工具：折叠工具没被声明，直接调用会被拦下并列出可直调的工具（含 tool_describe、tool_call）。'
+                    + '旧配置里的 lenient 不再生效，按 strict 处理并在启动时警告一次。'),
                 ),
                 h('div', { style: S.settingControl },
-                  h('div', { style: S.segmented, role: 'group', 'aria-label': 'orphanPolicy' },
-                    h('button', {
-                      type: 'button',
-                      style: orphanPolicy === 'strict' ? S.segmentOn : S.segmentOff,
-                      disabled: saving,
-                      'aria-pressed': orphanPolicy === 'strict',
-                      title: 'orphanPolicy = strict：拒绝并指路',
-                      onClick: () => changeOrphanPolicy('strict'),
-                    }, '拒绝并指路'),
-                    h('button', {
-                      type: 'button',
-                      style: orphanPolicy === 'lenient' ? S.segmentOn : S.segmentOff,
-                      disabled: saving,
-                      'aria-pressed': orphanPolicy === 'lenient',
-                      title: 'orphanPolicy = lenient：放行',
-                      onClick: () => changeOrphanPolicy('lenient'),
-                    }, '放行'),
-                  ),
+                  h('span', { style: S.segmentOn, title: 'strict：拒绝并指路（DSH 0.4 唯一可用）' }, '始终拒绝'),
                 ),
               ),
               h('div', { style: S.settingDivider }),

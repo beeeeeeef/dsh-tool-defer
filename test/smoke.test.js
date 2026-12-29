@@ -10,8 +10,9 @@ describe('插件入口契约', () => {
 
     it('apply 能被调用且不抛错', () => {
         const ctx = {
+            on: vi.fn(),
             systemPrompt: { getSectionOrder: () => 0, section: vi.fn() },
-            tools: { register: vi.fn(), setExecutor: vi.fn(), get: () => undefined, definitions: () => [] },
+            tools: { register: vi.fn(), setRoot: vi.fn() },
         }
         expect(() => apply(ctx)).not.toThrow()
     })

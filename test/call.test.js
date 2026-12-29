@@ -7,8 +7,6 @@ const definition = (name, description = '') => ({
   parameters: { type: 'object', properties: { q: { type: 'string' } }, required: ['q'] },
 })
 
-const fakeCtx = get => ({ tools: { get } })
-
 /** 假会话：记录 append 进来的事件，够断言 PTC 轨迹用。 */
 const fakeSession = (seed = []) => {
   const log = [...seed]
@@ -48,14 +46,14 @@ const failure = { content: [{ type: 'text', text: 'boom' }], isError: true, erro
 
 describe('tool_call', () => {
   it('名字是 tool_call，需要 name 与 arguments 两个参数', () => {
-    const tool = createCallTool(fakeCtx(() => undefined), { pipeline: fakePipeline() })
+    const tool = createCallTool({}, { executor: { lookup: () => undefined }, pipeline: fakePipeline() })
     expect(tool.name).toBe(TOOL_CALL)
     expect(tool.parameters.required).toEqual(['name', 'arguments'])
   })
 
   it('把名字与参数交给完整管线：嵌套 callId、父 token、根调用都照传', async () => {
     const pipeline = fakePipeline()
-    const tool = createCallTool(fakeCtx(() => definition('web_search', '搜网页')), { pipeline })
+    const tool = createCallTool({}, { executor: { lookup: () => definition('web_search', '搜网页') }, pipeline })
     const agent = { session: fakeSession([parentCall()]) }
     await tool.execute({ name: 'web_search', arguments: { q: 'x' } }, fakeExec(agent.session, { agent }))
 
@@ -63,7 +61,7 @@ describe('tool_call', () => {
     expect(input.callId).toBe('call-1:defer:1')
     expect(input.rootCallId).toBe('call-1')
     expect(input.name).toBe('web_search')
-    expect(input.parent).toBe('tok-1')
+    expect(input.parent).toMatchObject({ token: 'tok-1' })
     // 管线拿到的是解析好的对象：传字符串会让内层参数校验判成非对象。
     expect(input.arguments).toEqual({ q: 'x' })
     expect(input.schema.name).toBe('web_search')
@@ -73,7 +71,7 @@ describe('tool_call', () => {
 
   it('arguments 是 JSON 字符串时先解析再转交（上游模型常这么给）', async () => {
     const pipeline = fakePipeline()
-    const tool = createCallTool(fakeCtx(() => definition('web_search')), { pipeline })
+    const tool = createCallTool({}, { executor: { lookup: () => definition('web_search') }, pipeline })
     const agent = { session: fakeSession([parentCall()]) }
     await tool.execute({ name: 'web_search', arguments: '{"q":"x"}' }, fakeExec(agent.session, { agent }))
     expect(pipeline.prepare.mock.calls[0][0].arguments).toEqual({ q: 'x' })
@@ -81,14 +79,14 @@ describe('tool_call', () => {
 
   it('arguments 是空串就当空对象，不当错误', async () => {
     const pipeline = fakePipeline()
-    const tool = createCallTool(fakeCtx(() => definition('web_search')), { pipeline })
+    const tool = createCallTool({}, { executor: { lookup: () => definition('web_search') }, pipeline })
     const agent = { session: fakeSession([parentCall()]) }
     await tool.execute({ name: 'web_search', arguments: '  ' }, fakeExec(agent.session, { agent }))
     expect(pipeline.prepare.mock.calls[0][0].arguments).toEqual({})
   })
 
   it('arguments 不是对象时明确报错，而不是把坏参数甩给真工具', async () => {
-    const tool = createCallTool(fakeCtx(() => definition('web_search')), { pipeline: fakePipeline() })
+    const tool = createCallTool({}, { executor: { lookup: () => definition('web_search') }, pipeline: fakePipeline() })
     const agent = { session: fakeSession([parentCall()]) }
     await expect(tool.execute({ name: 'web_search', arguments: '[1,2]' }, fakeExec(agent.session, { agent })))
       .rejects.toThrow(/arguments must be an object, got array/)
@@ -97,14 +95,14 @@ describe('tool_call', () => {
   })
 
   it('成功时把嵌套结果的内容原样交回模型', async () => {
-    const tool = createCallTool(fakeCtx(() => definition('web_search')), { pipeline: fakePipeline() })
+    const tool = createCallTool({}, { executor: { lookup: () => definition('web_search') }, pipeline: fakePipeline() })
     const agent = { session: fakeSession([parentCall()]) }
     const value = await tool.execute({ name: 'web_search', arguments: {} }, fakeExec(agent.session, { agent }))
     expect(value.content).toEqual([{ type: 'text', text: 'ok' }])
   })
 
   it('在轨迹里留 PTC 记录：start 与 settle 成对，带根调用与父调用 id', async () => {
-    const tool = createCallTool(fakeCtx(() => definition('web_search')), { pipeline: fakePipeline() })
+    const tool = createCallTool({}, { executor: { lookup: () => definition('web_search') }, pipeline: fakePipeline() })
     const agent = { session: fakeSession() }
     await tool.execute({ name: 'web_search', arguments: { q: 'x' } }, fakeExec(agent.session, { agent }))
 
@@ -130,7 +128,7 @@ describe('tool_call', () => {
   })
 
   it('没有会话就只代调用，不写任何事件', async () => {
-    const tool = createCallTool(fakeCtx(() => definition('web_search')), { pipeline: fakePipeline() })
+    const tool = createCallTool({}, { executor: { lookup: () => definition('web_search') }, pipeline: fakePipeline() })
     const agent = { session: fakeSession() }
     await tool.execute({ name: 'web_search', arguments: {} }, fakeExec(undefined, { agent: undefined }))
     expect(agent.session.log).toHaveLength(0)
@@ -138,14 +136,14 @@ describe('tool_call', () => {
 
   it('没有 agent 就只代调用，不碰会话', async () => {
     const pipeline = fakePipeline()
-    const tool = createCallTool(fakeCtx(() => definition('web_search')), { pipeline })
+    const tool = createCallTool({}, { executor: { lookup: () => definition('web_search') }, pipeline })
     const value = await tool.execute({ name: 'web_search', arguments: {} }, fakeExec(undefined, { agent: undefined }))
     expect(value.content).toEqual([{ type: 'text', text: 'ok' }])
   })
 
   it('嵌套失败时抛错（外层记成真失败），PTC settle 记录里保留失败身份', async () => {
     const pipeline = fakePipeline({ complete: vi.fn(async () => failure) })
-    const tool = createCallTool(fakeCtx(() => definition('web_search')), { pipeline })
+    const tool = createCallTool({}, { executor: { lookup: () => definition('web_search') }, pipeline })
     const agent = { session: fakeSession() }
     await expect(tool.execute({ name: 'web_search', arguments: {} }, fakeExec(agent.session, { agent })))
       .rejects.toThrow(/boom/)
@@ -161,11 +159,11 @@ describe('tool_call', () => {
       isError: true,
       error: { message: 'invalid arguments: missing required property "q"', info: { name: 'ToolArgsError', code: 'INVALID_ARGS' } },
     }
-    const tool = createCallTool(fakeCtx(() => definition('web_search')), { pipeline: fakePipeline({ complete: vi.fn(async () => invalid) }) })
+    const tool = createCallTool({}, { executor: { lookup: () => definition('web_search') }, pipeline: fakePipeline({ complete: vi.fn(async () => invalid) }) })
     await expect(tool.execute({ name: 'web_search', arguments: {} }, fakeExec(undefined, { agent: undefined })))
       .rejects.toThrow('invalid arguments: missing required property "q" Call tool_describe(["web_search"]) for the exact parameter schema.')
 
-    const other = createCallTool(fakeCtx(() => definition('web_search')), { pipeline: fakePipeline({ complete: vi.fn(async () => failure) }) })
+    const other = createCallTool({}, { executor: { lookup: () => definition('web_search') }, pipeline: fakePipeline({ complete: vi.fn(async () => failure) }) })
     await expect(other.execute({ name: 'web_search', arguments: {} }, fakeExec(undefined, { agent: undefined })))
       .rejects.toThrow(/^boom$/)
   })
@@ -177,7 +175,7 @@ describe('tool_call', () => {
         content: [{ type: 'text', text: 'ok' }], isError: false, additionalContexts: [context], concludesTurn: true,
       })),
     })
-    const tool = createCallTool(fakeCtx(() => definition('web_search')), { pipeline })
+    const tool = createCallTool({}, { executor: { lookup: () => definition('web_search') }, pipeline })
     const exec = fakeExec(undefined, { agent: undefined })
     await tool.execute({ name: 'web_search', arguments: {} }, exec)
     expect(exec.deferContext).toHaveBeenCalledWith(context)
@@ -189,7 +187,7 @@ describe('tool_call', () => {
       prepare: vi.fn(async () => ({ kind: 'post-result', exec: { prepared: true }, result: failure })),
       complete: vi.fn(async (_exec, outcome) => outcome.result),
     })
-    const tool = createCallTool(fakeCtx(() => definition('web_search')), { pipeline })
+    const tool = createCallTool({}, { executor: { lookup: () => definition('web_search') }, pipeline })
     await expect(tool.execute({ name: 'web_search', arguments: {} }, fakeExec(undefined, { agent: undefined })))
       .rejects.toThrow(/boom/)
     expect(pipeline.dispatch).not.toHaveBeenCalled()
@@ -197,7 +195,7 @@ describe('tool_call', () => {
   })
 
   it('代调用会让全局状态变化，不声明可并行（不声明即独占）', () => {
-    const tool = createCallTool(fakeCtx(() => undefined), { pipeline: fakePipeline() })
+    const tool = createCallTool({}, { executor: { lookup: () => undefined }, pipeline: fakePipeline() })
     expect(tool.isConcurrencySafe).toBeUndefined()
   })
 })

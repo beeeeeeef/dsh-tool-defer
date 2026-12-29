@@ -25,13 +25,12 @@ jobs:
   compat:
     name: node ${{ matrix.node }} · dsh ${{ matrix.dsh }}
     runs-on: ubuntu-latest
-    # 0.4.0-rc.1 是 next 标签的预发布版本，只做预警，不卡主分支
-    continue-on-error: ${{ matrix.dsh == '0.4.0-rc.1' }}
+    # 0.2.0 起只面向 0.4 的根注册表 API：>=0.2.2-rc.x / 0.3.0-rc.x 由旧版 0.1.0 覆盖，不再进矩阵
     strategy:
       fail-fast: false
       matrix:
         node: ['22', '24']
-        dsh: ['0.2.2-rc.1', '0.2.2-rc.5', '0.3.0-rc.5', '0.4.0-rc.1']
+        dsh: ['0.4.0-rc.1']
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

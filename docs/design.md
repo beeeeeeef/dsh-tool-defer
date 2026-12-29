@@ -49,50 +49,43 @@ DeepSeek Harness（下称 DSH）每轮会把**所有可见工具的完整定义*
 
 ## 4. 架构
 
-插件在 **tool executor 层**替代 DSH 的 native 执行器（一个作用域只能有一个执行器，PTC 也是这么做的）。选这一层是因为 `ToolExecutor.describe()` 决定「模型这一轮看到哪些 schema」，而执行侧的 `execute()` 能拿到整批调用，桥接可以复用官方 `ToolExecutionPipeline`。
+插件在 **根工具注册表层**（`ToolRegistry`）替代 DSH 的 native 根注册表（`tool-registry-native`）。DSH 0.4 起 `ctx.tools.setRoot(registry)` 把每个作用域可见的注册项交给选中的根注册表，根注册表决定「模型这一轮看到哪些 schema」；所有模型直调批次由 `ctx.tools.execute()` 运行，工具身份与执行上下文改由 `ToolStep` 与 `ToolExecution.definition` 承载。
 
 三个部件：
 
 ```
-DeferExecutor implements ToolExecutor
-├─ describe(tools)  → { schemas: [常驻工具..., tool_describe, tool_call], knownNames: 全部可见名 }
-├─ execute(input)   → executeToolBatch(input, pipeline, maxParallel)   （与 native 相同）
-└─ manifest(tools)  → 系统提示里的一段 [tool-defer v1] 清单
-ToolDescribe / ToolCall → 注册在 ctx.tools 里的普通工具，execute 里做嵌套 dispatch
+DeferExecutor implements ToolRegistry（内部用 ToolEntries 存注册项）
+├─ register / include → 照单全收（ctx.tools.setRoot 会把 registrations 以 {get,getAll} 源 include 进来）
+├─ getAll(scope) → 只返回常驻 + 桥接（模型声明面）
+├─ get(name, scope) / lookup(name, scope) → 不过滤，返回作用域内完整注册项（原生契约）
+├─ allTools(scope) → 未过滤视图（清单 / describe / tool_call / 面板）
+└─ manifest(tools) → 系统提示里的一段 [tool-defer v1] 清单
+ToolDescribe / ToolCall → 注册在 ctx.tools 里的普通工具；tool_call 自带一条 ToolExecutionPipeline 做嵌套 dispatch
 ```
 
-### 4.1 describe
+### 4.1 过滤（原 describe）
 
-- `schemas`：**常驻工具的 schema + 两个桥接工具**。被折叠的工具只出现在 manifest 里，不出现在 schemas 里。
-- `knownNames`：当前**全部**可见工具名——它们是合法能力，系统提示引用它们时不应被判未知。
-- 每轮现算，不缓存：MCP 重连、`ops_*` 这类动态发布的工具会改变 `tools`。
+- `getAll(scope)`：**常驻工具的 schema + 两个桥接工具**，常驻在前、桥接在后，各自按名字排序。被折叠的工具只出现在 manifest 里。`ToolsService` 自己的 systemPrompt tools provider 用它，`ToolStep.capture(ctx.tools, agent)` 也用它，所以模型声明与调用准入天然一致。
+- `get(name, scope)`：**不按常驻名单过滤**，与 DSH 原生根注册表同契约，返回作用域内解析到的完整注册项（同一个定义对象）；`lookup()` 只是它的语义别名。其它插件用 `ctx.tools.get(name)` 检查自己注册的工具是否到位或比较定义身份——`billion-context` 的 `toolsAreReady()` 要求它注册的每个工具 `get()` 非 `undefined`，`dsh-mcp-connector` smart-mode / `dsh-agent-plugins-market` 的子代理目录要求 `get(name) === 原定义`。过滤会让这些插件误判「注册失败」并降级（bili 会停发会话身份头、退回匿名会话，上下文压缩失效）；测试用 `test/integration.test.js` 的「依赖 ctx.tools.get 检查自身注册的插件」一条守住。
+- `ctx.tools.getAll()` 是模型声明面（常驻 + 桥接），这是折叠的必然代价：运行期用 `getAll()` 枚举全部注册工具的插件看到的是声明面，必要时把工具加入常驻名单。
+- 每步现算，不缓存：MCP 重连、`ops_*` 这类动态发布的工具会改变注册源。`resident` 仍是 volatile，改名单后下一个 ToolStep 生效。
+- `ToolsService` 的 `knownNames` 由它自己把声明名与全部注册名合并，插件不再返回。
 
-### 4.2 execute 与拒绝策略
+### 4.2 拒绝策略（`tools/pre-execute` 最前层）
 
-`execute()` 直接 `executeToolBatch(input, pipeline, maxParallel)`，与 native 执行器一致。差异集中在传给 pipeline 的 `ToolExecutionSource.reject(name, nested)`：
+DSH 0.4 的 `ToolStep` 只声明并准入根注册表 `getAll` 给出的条目：模型调用一个没被声明的折叠工具时，`ctx.tools.execute()` 的 `source.get` 因 `toolStep.declares(entry)` 为假返回 undefined，但根注册表的 `get()` 按原生契约仍能查到该工具——所以框架内建的 `reject(exec)` 不再触发（它只在 `root.get(name)` 为 undefined 时给出 `ToolNotFoundError`）。插件在入口用 `ctx.on('tools/pre-execute', handler, { prepend: true })` 抢在其它策略之前接住：`exec.parent === undefined && exec.definition === undefined && !executor.offered(exec.name) && executor.lookup(exec.name, exec.agent) !== undefined` 时返回 `{ kind: 'deny', info: { code: 'UNKNOWN_TOOL' }, reason: 'unknown tool "<name>": it is folded by tool-defer and not declared for this step. Call tool_describe(["<name>"]) for its schema, then tool_call("<name>", {...}).' }`；只回一条 isError 结果，不进其它 policy / 审批 / guard。
 
-```js
-reject(name, nested) {
-  if (orphanPolicy === 'lenient') return undefined          // ① 宽松模式：整层关掉
-  if (nested) return undefined                              // ② 桥接内部的转接（parent: exec.token）
-  if (BRIDGES.has(name)) return undefined                   // ③ 桥接工具自己
-  if (matchesResident(name, patterns)) return undefined      // ④ 常驻工具
-  return new ToolNotFoundError(name, ADVICE)                // ⑤ 其余：拒绝并指路
-}
-```
-
-- `reject` 只有两个入参（工具名、是否嵌套），没有 agent / toolSet；它会被调度与 prepare 各调一次，所以必须是**纯函数**。
-- 拒绝发生在 `createExecution()` 开头（pipeline 的 `prepare()` 第一步）：不弹审批、不进 guard、不执行、无副作用，只回一条 `isError` 的工具结果。
-- 错误类型用 `ToolNotFoundError`，文案带该工具的参数签名，并写清两条分支：先 `tool_describe(["<name>"])` 取参数再 `tool_call(...)`；已经取过就直接 `tool_call`。
-- `tool_call` 内层参数校验失败时，错误原文后追加一句 `Call tool_describe(["<name>"]) for the exact parameter schema.`
+- `tool_call` 的嵌套调用带 `parent` 且 `definition` 已解析，不经过这条拒绝，照常走完整 pipeline 与其它策略（集成测试断言其它策略只看到 `tool_call` 与内层工具名）。
+- `orphanPolicy: lenient` 的“放行直调”在 0.4 做不到（未声明 = `ToolStep.declares` 不通过）：字段保留兼容，按 strict 处理并在启动时警告一次。
+- `tool_call` 内层参数校验失败时，错误原文后仍追加一句 `Call tool_describe(["<name>"]) for the exact parameter schema.`
 
 ### 4.2.1 不记录「describe 过哪些工具」
 
-执行器**不保存任何跨调用的状态**：`reject` 的签名里没有 agent，硬要记录只能靠调用顺序的隐式契约；而拒绝文案本身就同时覆盖「没取过」和「取过但直接调了」两种情况。describe 过什么只存在于模型自己的对话历史里。
+注册表**不保存任何跨调用的状态**；拒绝由 `ToolStep` 的声明判定（`getAll` + `toolStep.declares`），`get()` 只负责按原生契约查注册项。describe 过什么只存在于模型自己的对话历史里。
 
 ### 4.3 manifest
 
-manifest 是注册到 `systemPrompt` 的一个 section（`name: 'tools:deferred'`，`order` 紧挨 `TOOLS_SDK` 之前，`interpolate: false`），`text` 拿到的是装配上下文，所以清单在这里现算——`when` 条件会让工具集在过程中变化。
+manifest 是注册到 `systemPrompt` 的一个 section（`name: 'tools:deferred'`，`order` 紧挨 `TOOLS_SDK` 之前，`interpolate: false`），`text` 拿到的是装配上下文（`{ scope }`），清单用 `executor.allTools(scope)` 现算——不同会话/预设可见的工具集不同。
 
 渲染规则：
 
@@ -125,7 +118,7 @@ manifest 是注册到 `systemPrompt` 的一个 section（`name: 'tools:deferred'
 
 - 匹配语义：精确名或 `*` 通配（锚定整串，大小写敏感）；未匹配到任何工具的名字只忽略，不报错（换机器/换插件时名单会有冗余项）。
 - `resident` 是 `volatile` 字段：面板改名单不重启插件，执行器每一轮现读最新值。
-- 其余字段（`orphanPolicy`、`manifest.*`）不是 volatile：改动让 DSH 重新 `apply` 插件，在下一个模型步骤生效。
+- 其余字段（`orphanPolicy`、`manifest.*`）不是 volatile：改动让 DSH 重新 `apply` 插件，在下一个模型步骤生效；其中 `orphanPolicy` 在 0.4 只是兼容字段（固定 strict）。
 - 默认名单在 `src/config.js` 的 `DEFAULT_RESIDENT`。
 
 ### 4.5 桥接工具的嵌套调用
@@ -136,14 +129,15 @@ manifest 是注册到 `systemPrompt` 的一个 section（`name: 'tools:deferred'
 {
   callId, rootCallId: exec.rootCallId,
   name, arguments,
+  schema,                    // projectToolSchema(definition, false)
   agent: exec.agent,
-  toolSet: exec.toolSet,
-  parent: exec.token,       // 标记为 transport 子调用
+  toolStep: exec.toolStep,   // 0.4：模型步上下文（取代旧 toolSet）
+  parent: { token: exec.token, host: exec.host }, // 挂在父执行下
   signal: exec.signal,
 }
 ```
 
-然后 `pipeline.prepare(input)` → `dispatch` → `complete`，把结果渲染成桥接工具自己的输出；`result.additionalContexts` 和 `concludesTurn` 通过 `exec.deferContext()` / `exec.concludeTurn()` 向上传递。
+这条 `ToolExecutionPipeline` 由 `createCallTool` 自建，source 是 `get: (name, scope) => executor.lookup(name, scope)`（未过滤注册集合，所以折叠工具能被执行；与 PTC 绑定调用同构）。然后 `pipeline.prepare(input)` → `dispatch` → `complete`，把结果渲染成桥接工具自己的输出；`result.additionalContexts` 和 `concludesTurn` 通过 `exec.deferContext()` / `exec.concludeTurn()` 向上传递。
 
 `ToolExecutionInput.arguments` 必须是**已解析的对象**（不是 JSON 文本）：pipeline 不会 parse；`defineTool` 的 `execute` 会拿这份值跑参数校验。`tool_call` 的 `arguments` 声明成作者侧 `json` 节点（不做类型校验），在桥接里归一化：
 
@@ -153,7 +147,7 @@ manifest 是注册到 `systemPrompt` 的一个 section（`name: 'tools:deferred'
 
 ### 4.6 会话记录：写 PTC dispatch 事件
 
-桥接代调时向会话追加 `tool/ptc-dispatch-start` 与 `tool/ptc-dispatch`（与 `dsh-tool-executor-ptc` 的代调路径同形）：
+桥接代调时向会话追加 `tool/ptc-dispatch-start` 与 `tool/ptc-dispatch`（与 0.4 `dsh-tool-registry-ptc` 的代调路径同形）：
 
 ```js
 session.append('tool/ptc-dispatch-start', { rootCallId, parentCallId, subCallId, name, arguments })
@@ -178,8 +172,8 @@ session.append('tool/ptc-dispatch',       { …同上, isError, content, error?,
 **左侧全局配置页**
 
 - 全局常驻名单（chips）：每条模式可单独移除；「恢复默认」写回 `DEFAULT_RESIDENT`。
-- 全局工具目录（直接可勾选）：`catalog()` 把全局视角（`definitions()`）与每个活跃 Agent 的准入工具（`ctx.agents.list()` → resolve）并集、同名合并；标常驻/桥接/折叠、来源、schema 字符数、在几个会话可见；每行 checkbox 直接增/删精确工具名。按来源分组，**分组默认折叠**；组头带「整组常驻」开关：`mcp:<server>` → `mcp__<server>__*`，`dsh-ops` → `ops_*`。筛选时强制展开。
-- 其他设置：`orphanPolicy` 分段开关（拒绝并指路 / 放行）、`manifest.signatures` 开关、`manifest.summaryChars` 数字输入 + 保存。三项都是非 volatile 配置，改动后 Loader 重新 apply 插件行；前端先乐观更新（CSS 过渡），写成功后重拉 `config` + `catalog`，失败回滚并显示错误。
+- 全局工具目录（直接可勾选）：`catalog()` 把全局视角（`executor.allTools()`）与每个活跃 Agent 的可见工具（`ctx.agents.list()` → `executor.allTools(agent)`）并集、同名合并；标常驻/桥接/折叠、来源、schema 字符数、在几个会话可见；每行 checkbox 直接增/删精确工具名。按来源分组，**分组默认折叠**；组头带「整组常驻」开关：`mcp:<server>` → `mcp__<server>__*`，`dsh-ops` → `ops_*`。筛选时强制展开。
+- 其他设置：`orphanPolicy` 只显示固定说明「始终拒绝」（0.4 不再提供放行开关）、`manifest.signatures` 开关、`manifest.summaryChars` 数字输入 + 保存。后两项是非 volatile 配置，改动后 Loader 重新 apply 插件行；前端先乐观更新（CSS 过渡），写成功后重拉 `config` + `catalog`，失败回滚并显示错误。
 - 顶部有「文档 ↗」链接，用 `dsh-resource://file/absolute/…` 在右侧文件查看器里打开包内的 README。
 
 **会话页签**
@@ -187,8 +181,8 @@ session.append('tool/ptc-dispatch',       { …同上, isError, content, error?,
 - 顶部 tiles：可见 / 常驻 / 桥接 / 折叠 / 本会话调用（含失败数）；字符账：工具面 = 常驻 schema + 桥接 schema + 清单，与「全部常驻」基线比较，带堆叠条与图例（约 4 字符/token 粗估）。
 - 每行：工具名 + 状态（常驻 / 常驻·由 `ops_*` 命中 / 桥接 / 折叠）+ 调用次数（来自会话事件：`tool/call` + `tool/result` 的 `isError` 计直呼，`tool/ptc-dispatch` 计桥接代调）、用途、签名、schema 字符数、折叠可省字符数、来源。
 - 支持搜索、来源筛选、按折叠收益/调用次数排序、按来源分组（**默认折叠**，筛选时强制展开）、只看调用过的；来源/排序用自建 `Dropdown` 组件。
-- 工具集按会话的 **step 准入**计算：`ctx.tools.resolve({ agent, modelSelection, signal })` 求值 `when` 条件后取 `toolSet.view(agent)`，用完 `dispose()`；`definitions(agent)` 与准入集的差集列为「本步不可用」。
-- 切换预览：悬停/聚焦时用候选名单重算 manifest 与工具面字符数；manifest 实时预览；底部列出本步不可用的工具。
+- 工具集按会话作用域从根注册表取：`executor.allTools(agent)`（经 `ToolEntries.resolveAll(agent)` → `ctx.tools` 的 registrations 源按 scope 解析，含 per-agent 注册的工具）；0.4 已没有 `resolve()` / `when` 条件求值，也没有「本步不可用」差集。
+- 切换预览：悬停/聚焦时用候选名单重算 manifest 与工具面字符数；manifest 实时预览。
 
 ### 4.8 关于「已 describe 过」与是否转常驻
 
@@ -201,20 +195,20 @@ session.append('tool/ptc-dispatch',       { …同上, isError, content, error?,
 插件包自带 `cordis.patch.yml`：
 
 ```yaml
-- id: tool-executor-native
-  disabled: true          # 让出唯一执行器位置
+- id: tool-registry-native
+  disabled: true          # 让出唯一根注册表位置
 - insert:
     - id: tool-defer
       name: 'dsh-tool-defer'
 ```
 
-（patch 不能改已有行的 `name`，所以替换执行器只能「禁用 native + 插入自己」。）
+（patch 不能改已有行的 `name`，所以替换根注册表只能「禁用 native + 插入自己」。）
 
 安装：把 `dsh-tool-defer` 加入 profile 的依赖与 `dsh.profile.bundles`（发布到 registry 后可用 `dsh plugin --profile <name> add dsh-tool-defer`；本地开发可以直接把包放进 `<profile>/node_modules/dsh-tool-defer/` 并记好两处账），重启 DSH。
 
 - **代码变更必须重启进程**：DSH 插件是服务端 ESM 模块，`import` 一次就进缓存；刷新页面/重开窗口不会加载新代码。配置（`cordis.patch.yml` 的 `resident` 等 volatile 字段）可以热生效。
-- 启动期防御：`apply()` 在没有执行器缝或执行器被抢占时只打 warning 并静默退出（DSH 启动全有或全无，抛错会拖垮应用）；这两种情况都不会注册半成品。
-- 版本门禁靠 `peerDependencies`（0.2.2-rc.x / 0.3.0-rc.x，见 package.json）；不满足时 DSH 会跳过该 bundle，装完先确认系统提示里有没有 `[tool-defer v1]`。
+- 启动期防御：`apply()` 在没有 `setRoot` 接缝或被别的根注册表抢占时只打 warning 并静默退出（DSH 启动全有或全无，抛错会拖垮应用）；这两种情况都不会注册半成品。
+- 版本门禁靠 `peerDependencies`（0.4.0-rc.x，见 package.json；0.1.0 才是旧的 0.2.2-rc.x 线）；不满足时 DSH 会跳过该 bundle，装完先确认系统提示里有没有 `[tool-defer v1]`。
 
 回滚：从 profile 的 `bundles` 移除 `dsh-tool-defer`（并删掉 `node_modules/dsh-tool-defer`），native 行恢复 `disabled: false`，结束进程重启。插件没有自己的持久化状态；用户 patch 里若有 `tool-defer` 行一并删掉即可。
 
@@ -224,8 +218,8 @@ session.append('tool/ptc-dispatch',       { …同上, isError, content, error?,
 |---|---|
 | dsh-ops 的动态发布 | 它的工具对我们就是普通工具：进名单就常驻、不进就折叠；动态发布的工具会出现在下一轮 manifest 里 |
 | dsh-ops 把官方 fs 工具换成 `ops_*` | 默认名单里带 `ops_*`，名单支持通配 |
-| PTC 预设（自带执行器） | 执行器作用域不同不冲突；但 `tool_describe` / `tool_call` 是全局工具，PTC 的 SDK 段会把它们当程序绑定暴露 |
-| 子代理 | 继承 root 执行器，同样走折叠；manifest 按子代理自己的可见工具重算 |
+| PTC 预设（自带 PTC 根注册表） | 根注册表按作用域就近选择，PTC 作用域走 PTC 根、不折叠；`tool_describe` / `tool_call` 经 `ctx.tools.register` 全局注册，会作为程序绑定出现在它的 SDK 里 |
+| 子代理 | 继承最近的根注册表，同样走折叠；manifest 按子代理自己的作用域重算 |
 | MCP 工具名很长 | manifest 用真名不压缩；`tool_describe` 只认真名 |
 | 模型不读 manifest，猜参数直接调 `tool_call` | 内层参数校验失败时错误里追加 `tool_describe` 指路 |
 | 桥接是否绕过审批 | 不绕：嵌套 dispatch 走同一条 `ToolExecutionPipeline`，审批门、guard、executor 后钩子全部命中 |
@@ -234,15 +228,15 @@ session.append('tool/ptc-dispatch',       { …同上, isError, content, error?,
 
 ## 7. 测试
 
-`npm test`（vitest，108 条）覆盖：
+`npm test`（vitest，113 条）覆盖：
 
-1. `describe`：只发常驻 + 两个桥接工具；`knownNames` 含全部可见工具。
+1. 根注册表（executor.test）：`getAll` 只列常驻 + 桥接并排序；`get`/`lookup`/`allTools` 不过滤、返回原定义对象；`offered()`；`register`/`include` 与 disposer。
 2. manifest：折叠列表、排序稳定、首行计数、取首句、无描述只列名、参数签名、`manifest.signatures` / `manifest.summaryChars` 选项。
 3. 常驻匹配：精确名、`*` 通配、命中模式。
-4. 拒绝：被折叠的根调用 → 拒绝且文案含 `tool_describe`；`lenient` 放行；桥接工具自身不被拒绝。
-5. `tool_describe`：返回 schema、未知名字与超过 10 个的报错。
-6. `tool_call`：嵌套执行成功、审批先于执行、错误透传、`concludesTurn` / `additionalContexts` 传递、`arguments` 字符串/对象容错；代调写 PTC dispatch 事件。
-7. 启动防御：没有 `setExecutor` 或已被占用时静默退出。
+4. 真实 ToolsService 集成（integration.test，11 条）：Cordis Context + `@deepseek-ai/dsh-tools@0.4.0-rc.1` 的 `ToolsService`——根注册表被采纳、`ToolStep.capture` 只声明常驻 + 桥接、`ctx.tools.get()` 对折叠工具及运行期动态注册的工具仍返回原定义且身份不变（billion-context `toolsAreReady()` / mcp-connector 模式）、未声明直调被拒（`UNKNOWN_TOOL` 且先于其它 `tools/pre-execute` 策略，嵌套调用不受影响）、`tool_call` 穿过完整 pipeline 真执行折叠工具、`tools/pre-execute` 策略生效、内层参数校验提示、volatile 名单下一步生效。
+5. `tool_describe`（bridge.test）：返回 schema、未知名字与超过 10 个的报错。
+6. `tool_call`（call.test，注入假 pipeline）：嵌套执行成功、错误透传、`concludesTurn` / `additionalContexts` 传递、`arguments` 字符串/对象容错；代调写 PTC dispatch 事件。
+7. 启动防御：没有 `setRoot` 或被占用时静默退出；`lenient` 警告一次。
 8. 配置与设置：schema 默认值、`configEditor.edit` 写入、失败透传。
-9. 面板 host 服务：描述符、`collectSnapshot` / `collectCatalog` / `tallyToolUsage`、`resolveAgentTools`、`config` / `setPatterns` / `setOrphanPolicy` / `setManifestOptions`。
+9. 面板 host 服务：描述符、`collectSnapshot` / `collectCatalog` / `tallyToolUsage`、`config` / `setPatterns` / `setOrphanPolicy` / `setManifestOptions`。
 10. 客户端 bundle 冒烟（不在 vitest 里）：注册入口与渲染路径。

@@ -4,12 +4,18 @@
  * - `tool_describe`：按名字取完整定义（描述 + 参数 schema）。
  * - `tool_call`：按名字代调，参数原样转给真工具。
  *
- * 两个工具都必须在每一轮发给模型，因此它们在 `DeferExecutor.describe` 里
- * 被强制保留，且 `reject` 对它们永远放行。
+ * 两个工具都必须在每一轮发给模型，因此它们在 `DeferExecutor.getAll` 里
+ * 被强制保留（根注册表永远声明它们）。
+ *
+ * DSH 0.4 里 `ctx.tools.get()` 只解析根注册表声明给模型的条目（看不到被折叠的工具），
+ * 所以这里查定义一律走 `executor.lookup()`；`tool_call` 的内层调用自带一条
+ * `ToolExecutionPipeline`，source 直接解析完整注册集合（与 PTC 绑定调用同一套
+ * prepare → dispatch → complete 流水线），审批、守卫与执行包装照常生效。
  *
  * @module dsh-tool-defer/bridge
  */
 import { defineTool, projectToolSchema } from '@deepseek-ai/dsh-tools'
+import { ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
 
 /** 取参数的工具名。 */
 export const TOOL_DESCRIBE = 'tool_describe'
@@ -23,12 +29,13 @@ const MAX_DESCRIBE_NAMES = 10
 /**
  * 造 `tool_describe` 的定义。
  *
- * 只读取当步准入集合里的工具（`exec.toolSet`），所以不会描述一个"这步根本调不动"的工具；
- * 不认识的名字单独收集起来回给模型，而不是让整次调用失败。
+ * 只读取该作用域可见的注册工具（`executor.lookup(name, exec.agent)`），所以不会描述一个
+ * "这步根本调不动"的工具；不认识的名字单独收集起来回给模型，而不是让整次调用失败。
  * @param {import('@deepseek-ai/cordis').Context} ctx 提供 `tools` 注册表的上下文。
+ * @param {{ executor: import('./executor.js').DeferExecutor }} options 根注册表（查未过滤的定义）。
  * @returns {import('@deepseek-ai/dsh-tools').ToolDefinition} 注册用的工具定义。
  */
-export function createDescribeTool(ctx) {
+export function createDescribeTool(ctx, { executor }) {
   return defineTool({
     name: TOOL_DESCRIBE,
     description: 'Read the description and full parameter schema of tools whose schemas were not sent to you. '
@@ -61,7 +68,7 @@ export function createDescribeTool(ctx) {
       const found = []
       const missing = []
       for (const name of new Set(args.names)) {
-        const definition = ctx.tools.get(name, exec.agent, exec.toolSet)
+        const definition = executor.lookup(name, exec.agent)
         if (definition === undefined) missing.push(name)
         else found.push(projectToolSchema(definition, false))
       }
@@ -129,12 +136,18 @@ function argumentErrorHint(error, name) {
  *
  * 代调用走完整的 pipeline（prepare → dispatch → complete），所以嵌套调用和模型直调
  * 一样经过 `tools/pre-execute` 审批、守卫与 `tools/execute` 包装，不会成为后门；
- * 差别只在于外层已经通过一次闸门，调用链里会被当作 nested 放行。
+ * 内层 source 解析的是完整注册集合（`executor.lookup`），因此被折叠的工具也能执行。
  * @param {import('@deepseek-ai/cordis').Context} ctx 提供 `tools` 注册表的上下文。
- * @param {{ pipeline: { prepare: Function, dispatch: Function, complete: Function } }} options 当前作用域的执行管线。
+ * @param {{ executor: import('./executor.js').DeferExecutor, pipeline?: import('@deepseek-ai/dsh-tools/pipeline').ToolExecutionPipeline }} options
+ *   根注册表（查未过滤的定义）；`pipeline` 可注入替身，默认自建。
  * @returns {import('@deepseek-ai/dsh-tools').ToolDefinition} 注册用的工具定义。
  */
-export function createCallTool(ctx, { pipeline }) {
+export function createCallTool(ctx, { executor, pipeline: injected }) {
+  // 内层调用用自己的流水线：`ctx.tools.execute()` 只跑根注册表声明过的条目，
+  // 被折叠工具不在声明里，只能经由这条与 PTC 绑定一致的嵌套通道。
+  const pipeline = injected ?? new ToolExecutionPipeline(ctx, {
+    get: (name, scope) => executor.lookup(name, scope),
+  })
   return defineTool({
     name: TOOL_CALL,
     description: 'Call a tool whose schema was not sent to you. Pass the tool name and its arguments object; '
@@ -170,7 +183,7 @@ export function createCallTool(ctx, { pipeline }) {
       // `arguments` 判成非对象（ToolArgsError），桥接调用就永远失败。
       const parsed = parseArguments(args.arguments, args.name)
       const raw = JSON.stringify(parsed)
-      const definition = ctx.tools.get(args.name, exec.agent, exec.toolSet)
+      const definition = executor.lookup(args.name, exec.agent)
       const session = exec.agent?.session
       // 轨迹记录只认原生的 PTC 事件（`tool/ptc-dispatch-start` + `tool/ptc-dispatch`）。
       // 不能写成 `tool/call` / `tool/result`：那两类事件必须与同一 step 的
@@ -193,15 +206,16 @@ export function createCallTool(ctx, { pipeline }) {
         ...definition === undefined ? {} : { schema: projectToolSchema(definition, false) },
         arguments: parsed,
         ...exec.agent === undefined ? {} : { agent: exec.agent },
-        ...exec.toolSet === undefined ? {} : { toolSet: exec.toolSet },
-        parent: exec.token,
+        ...exec.toolStep === undefined ? {} : { toolStep: exec.toolStep },
+        // 嵌套调用挂在父执行下：带上父 token 与目标主机，与 PTC 绑定调用一致。
+        parent: { token: exec.token, host: exec.host },
         signal: exec.signal,
       }
       const prepared = await pipeline.prepare(input)
-      const dispatched = prepared.kind === 'dispatch'
+      const outcome = prepared.kind === 'dispatch'
         ? await pipeline.dispatch(prepared.exec)
-        : prepared
-      const result = await pipeline.complete(prepared.exec, dispatched)
+        : { kind: prepared.kind, result: prepared.result }
+      const result = await pipeline.complete(prepared.exec, outcome)
       if (dispatch !== undefined) {
         session.append('tool/ptc-dispatch', {
           ...dispatch,

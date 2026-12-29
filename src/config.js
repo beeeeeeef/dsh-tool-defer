@@ -24,7 +24,7 @@ export const Config = z.object({
     .default(DEFAULT_RESIDENT)
     .volatile(),
   orphanPolicy: z.union(['strict', 'lenient'])
-    .description('strict rejects a direct call to a deferred tool and points at tool_describe; lenient lets the tool validate instead.')
+    .description('Compatibility field. DSH 0.4 only runs tools declared for the step, so strict is always in effect; "lenient" is treated as strict and warns once at startup.')
     .default('strict'),
   manifest: z.object({
     signatures: z.boolean()

@@ -8,7 +8,6 @@ import {
   parseManifestOptions,
   parseOrphanPolicy,
   registerPanel,
-  resolveAgentTools,
   sourceOf,
   tallyToolUsage,
 } from '../src/panel.js'
@@ -143,48 +142,6 @@ describe('collectSnapshot', () => {
     expect(snap.tools[0].preview).toBeUndefined()
     expect(snap.tools[0].foldSaving).toBeUndefined()
     expect(snap.counts).toEqual({ total: 1, resident: 1, bridge: 0, folded: 0 })
-  })
-})
-
-describe('resolveAgentTools', () => {
-  it('现做一次 resolve，带 modelSelection，取准入工具并释放；差集列入 unavailable', async () => {
-    const agent = { model: { current: () => ({ provider: 'p', model: 'm' }) } }
-    const bash = { name: 'bash', description: 's', parameters: {} }
-    const ops = { name: 'ops_bash', description: 'o', parameters: {} }
-    const ghost = { name: 'ghost', description: 'g', parameters: {} }
-    const toolSet = {
-      view: vi.fn((scope) => scope === agent ? new Map([['bash', bash], ['ops_bash', ops]]) : new Map()),
-      dispose: vi.fn(),
-    }
-    const resolve = vi.fn(async () => toolSet)
-    const definitions = vi.fn(() => [bash, ops, ghost])
-    const signal = new AbortController().signal
-
-    const view = await resolveAgentTools({ resolve, definitions }, agent, signal)
-
-    expect(resolve).toHaveBeenCalledWith({ agent, modelSelection: { provider: 'p', model: 'm' }, signal })
-    expect(toolSet.view).toHaveBeenCalledWith(agent)
-    expect(toolSet.dispose).toHaveBeenCalledTimes(1)
-    expect(view.tools).toEqual([bash, ops])
-    expect(view.unavailable).toEqual(['ghost'])
-  })
-
-  it('没有 definitions 时 unavailable 为空', async () => {
-    const agent = {}
-    const toolSet = { view: vi.fn(() => new Map([['x', { name: 'x' }]])), dispose: vi.fn() }
-    const view = await resolveAgentTools({ resolve: async () => toolSet }, agent)
-    expect(view.tools.map(tool => tool.name)).toEqual(['x'])
-    expect(view.unavailable).toEqual([])
-  })
-
-  it('取工具抛错时同样释放 toolSet', async () => {
-    const agent = {}
-    const toolSet = {
-      view: vi.fn(() => { throw new Error('view failed') }),
-      dispose: vi.fn(),
-    }
-    await expect(resolveAgentTools({ resolve: async () => toolSet }, agent)).rejects.toThrow('view failed')
-    expect(toolSet.dispose).toHaveBeenCalledTimes(1)
   })
 })
 
